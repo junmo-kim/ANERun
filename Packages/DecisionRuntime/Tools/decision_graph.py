@@ -70,6 +70,8 @@ class Backbone:
     dtype: torch.dtype
     scaled_recurrence: bool
     valen_recurrence: bool = False
+    # Power-of-two operand scaling and a Schur-complement block solve (GLiDE-2B).
+    subnormal_guard: bool = False
 
     def weight(self, name, shape, *, offset=0):
         tensor = self.reader.get_tensor(self.prefix + name)
@@ -80,7 +82,8 @@ class Backbone:
         return tensor.to(self.dtype)
 
 
-def load_weights(path, *, dtype=torch.float16, scaled_recurrence=False, valen_recurrence=False):
+def load_weights(path, *, dtype=torch.float16, scaled_recurrence=False, valen_recurrence=False,
+                 subnormal_guard=False):
     path = Path(path)
     root = json.loads((path / "config.json").read_text())
     t = root.get("text_config", root)
@@ -109,7 +112,7 @@ def load_weights(path, *, dtype=torch.float16, scaled_recurrence=False, valen_re
             or set(cfg.layer_types) - {"linear_attention", "full_attention"}
             or len(cfg.layer_types) != t["num_hidden_layers"] or cfg.layer_types[-1] != "full_attention"):
         raise ValueError("Unsupported Qwen3.5 text dimensions or layer order")
-    return Backbone(cfg, reader, prefix, dtype, scaled_recurrence, valen_recurrence)
+    return Backbone(cfg, reader, prefix, dtype, scaled_recurrence, valen_recurrence, subnormal_guard)
 
 
 def stage_ranges(cfg, *, pair_before_attention=False):
@@ -147,7 +150,8 @@ def execution_schedule(ranges, loop):
 
 
 def projection(bb, name, n_in, n_out):
-    return pointwise(bb.weight(name + ".weight", (n_out, n_in)))
+    w = bb.weight(name + ".weight", (n_out, n_in))
+    return ScaledPointwise(w, 32.0, 2.0) if bb.subnormal_guard else pointwise(w)
 
 
 def pointwise(w):
@@ -155,6 +159,23 @@ def pointwise(w):
     layer = nn.Conv2d(n_in, n_out, 1, bias=False, device="meta")
     layer.weight = nn.Parameter(w[:, :, None, None], requires_grad=False)
     return layer
+
+
+class ScaledPointwise(nn.Module):
+    """1x1 projection whose weights and inputs are scaled by powers of two.
+
+    The Neural Engine flushes FP16 products below the normal range (6.1e-5)
+    to zero. Weights of order 0.01 times small activations fall there, so both
+    operands are enlarged and the sum is scaled back exactly.
+    """
+    def __init__(self, w, weight_scale, input_scale):
+        super().__init__()
+        self.input_scale = input_scale
+        self.output_scale = 1.0 / (weight_scale * input_scale)
+        self.conv = pointwise((w.float() * weight_scale).to(w.dtype))
+
+    def forward(self, x):
+        return self.conv(x * self.input_scale) * self.output_scale
 
 
 def norm(bb, name, dim, axis, *, offset=1, input_scale=1.0):
@@ -183,9 +204,17 @@ class FeedForward(nn.Module):
         # limit. Partition the intermediate dimension and add partial outputs.
         width = cfg.intermediate if cfg.intermediate <= 8192 else 4096
         shape = (cfg.intermediate, cfg.hidden)
-        self.gate = nn.ModuleList(pointwise(w) for w in bb.weight(p + "gate_proj.weight", shape).split(width))
-        self.up = nn.ModuleList(pointwise(w) for w in bb.weight(p + "up_proj.weight", shape).split(width))
-        self.down = nn.ModuleList(pointwise(w.contiguous()) for w in
+        if bb.subnormal_guard:
+            # The last layer's down projection feeds the final norm; smaller
+            # factors there keep its large outputs inside the FP16 range.
+            last = prefix.endswith(f"layers.{len(cfg.layer_types) - 1}.")
+            inner, down = (lambda w: ScaledPointwise(w, 32.0, 4.0)), (
+                (lambda w: ScaledPointwise(w, 8.0, 2.0)) if last else (lambda w: ScaledPointwise(w, 32.0, 8.0)))
+        else:
+            inner = down = pointwise
+        self.gate = nn.ModuleList(inner(w) for w in bb.weight(p + "gate_proj.weight", shape).split(width))
+        self.up = nn.ModuleList(inner(w) for w in bb.weight(p + "up_proj.weight", shape).split(width))
+        self.down = nn.ModuleList(down(w.contiguous()) for w in
                                   bb.weight(p + "down_proj.weight", shape[::-1]).split(width, dim=1))
 
     def forward(self, residual):
@@ -255,6 +284,15 @@ class DeltaLayer(nn.Module):
         self.register_buffer("eye", eye)
         self.register_buffer("lower", torch.ones_like(eye).tril())
         self.register_buffer("strict_lower", self.lower - eye)
+        self.subnormal_guard = bb.subnormal_guard
+        if self.subnormal_guard:
+            row, col = torch.arange(TILE)[:, None], torch.arange(TILE)[None, :]
+            # Strictly lower entries inside 2x2 diagonal blocks, then the
+            # lower-left block of each 4x4, 8x8 and 16x16 diagonal block.
+            self.register_buffer("pairs", ((row > col) & (row // 2 == col // 2)).to(bb.dtype))
+            for w in (2, 4, 8):
+                self.register_buffer(f"join{w}", ((row // (2 * w) == col // (2 * w))
+                                                  & (row // w > col // w)).to(bb.dtype))
         self.history_size = self.mix * (c.taps - 1)
         self.memory_size = c.value_heads * c.key_dim * c.value_dim
         self.history_channels = math.ceil(self.history_size / CHUNK)
@@ -275,6 +313,8 @@ class DeltaLayer(nn.Module):
         return self.tiles(y)
 
     def delta(self, q, k, v, beta, rate, memory):
+        if self.subnormal_guard:
+            return self.guarded_delta(q, k, v, beta, rate, memory)
         # innovations U_i = beta_i (V_i - K_i M_{i-1} exp(g_i)).
         # Within a tile the cross-token terms form a strictly lower triangular
         # L. (I-L)^-1 is the finite product of (I+L^(2^j)).
@@ -300,6 +340,54 @@ class DeltaLayer(nn.Module):
             update = innovations[sl] - incoming[sl] @ memory
             outputs.append((q[sl] * prefix[sl]) @ memory + scores[sl] @ update)
             memory = prefix[sl, :, -1:, :] * memory + end_keys[sl] @ update
+        return torch.cat(outputs, dim=2), memory
+
+    def guarded_delta(self, q, k, v, beta, rate, memory):
+        """The block solve of `delta` for FP16 hardware that flushes subnormal products.
+
+        (I-P)^-1 is built by Schur complements over 2x2, 4x4, 8x8 and 16x16
+        diagonal blocks. Every intermediate is a block of the bounded inverse,
+        unlike the Neumann factors whose P^8 reaches thousands before cancelling.
+        Matmul operands are scaled by powers of two and the products scaled back.
+        `rate` arrives in x64 units so slow-head decay rates survive `lower @ rate`.
+        """
+        lp64 = self.lower @ rate
+        log_prefix = lp64 * (1.0 / 64.0)
+        decay = (log_prefix - log_prefix.transpose(2, 3)).clamp_max(0).exp() * self.lower
+        weighted_k = beta * k
+        power = -(((weighted_k * 16.0) @ (k.transpose(2, 3) * 16.0)) * (1.0 / 256.0)) * decay * self.strict_lower
+        solve = self.eye + power * self.pairs
+        for join in (self.join2, self.join4, self.join8):
+            lower_left = ((solve * 16.0) @ (power * join * 16.0)) * (1.0 / 256.0)
+            solve = solve + ((lower_left * 16.0) @ (solve * 16.0)) * (1.0 / 256.0)
+        prefix = log_prefix.exp()
+        innovations = ((solve * 8.0) @ (beta * v)) * (1.0 / 8.0)
+        incoming = ((solve * 16.0) @ (weighted_k * prefix * 16.0)) * (1.0 / 256.0)
+        q_scale = self.cfg.key_dim ** -0.5
+        scores = (((q * 16.0) @ (k.transpose(2, 3) * 16.0)) * (q_scale / 256.0)) * decay
+        end_keys = (k * decay[:, :, -1:, :].transpose(2, 3)).transpose(2, 3)
+        # Branchless split lp = lp_fast + lp_slow at -0.125 so
+        # exp(lp) = exp(lp_fast) * (1 + expm1(lp_slow)).
+        # Keeping 64*expm1(lp_slow) in [-7.52, 0] avoids ANE tanh bias (-0.2%),
+        # 2^-11 rounding near 1, subnormal flush on slow heads, and FP16 overflow.
+        # Grouping the decay increment with the tile update prevents FP16 addition
+        # from absorbing tiny slow-head decay back into memory on every tile.
+        lp_end = log_prefix[:, :, -1:, :]
+        e_fast = (lp_end + 0.125).clamp_max(0.0).exp()
+        lp_s = lp_end.clamp_min(-0.125)
+        expm1_s64 = lp64[:, :, -1:, :].clamp_min(-8.0) * (
+            1.0 + lp_s * (0.5 + lp_s * ((1.0 / 6.0) + lp_s * ((1.0 / 24.0) + lp_s * (1.0 / 120.0))))
+        )
+        outputs = []
+        for i in range(CHUNK // TILE):
+            sl = slice(i, i + 1)
+            update = innovations[sl] - ((incoming[sl] * 8.0) @ memory) * (1.0 / 8.0)
+            outputs.append(
+                (((q[sl] * 8.0) * prefix[sl]) @ memory) * (q_scale / 8.0)
+                + ((scores[sl] * 8.0) @ update) * (1.0 / 8.0)
+            )
+            decayed = e_fast[sl] * memory
+            memory = decayed + ((expm1_s64[sl] * decayed) * (1.0 / 64.0) + ((end_keys[sl] * 8.0) @ update) * (1.0 / 8.0))
         return torch.cat(outputs, dim=2), memory
 
     @staticmethod
@@ -330,8 +418,22 @@ class DeltaLayer(nn.Module):
         q, k, v = self.ff.silu(conv).split((kd, kd, c.value_heads * c.value_dim), dim=1)
         beta = self.beta(x).sigmoid().transpose(2, 3)
         a = self.rate(x).transpose(2, 3) + self.bias
-        # Stable softplus uses only exponentials of nonpositive values.
-        rate = (a.clamp_min(0) + torch.log1p((-a.abs()).exp())) * self.rate_scale
+        if self.subnormal_guard:
+            # CoreAI lowers log1p(u) to FP16 log(1 + u), which vanishes for
+            # u < 2^-11 (|a| > 7.62) and wipes out slow-head decay. Shift the
+            # exponent by +5 so exp(-|a|) stays normal down to |a| = 14.7, then
+            # compute log(1 + u) = 2*atanh(u/(2+u)) via series in x64 rate units.
+            w = (5.0 - a.abs()).exp()
+            u = w * math.exp(-5.0)
+            z = u / (2.0 + u)
+            z2 = z * z
+            log1p_e5 = ((2.0 * w) / (2.0 + u)) * (
+                1.0 + z2 * ((1.0 / 3.0) + z2 * ((1.0 / 5.0) + z2 * ((1.0 / 7.0) + z2 * (1.0 / 9.0))))
+            )
+            rate = (a.clamp_min(0) * 64.0 + log1p_e5 * (64.0 * math.exp(-5.0))) * self.rate_scale
+        else:
+            # Stable softplus uses only exponentials of nonpositive values.
+            rate = (a.clamp_min(0) + torch.log1p((-a.abs()).exp())) * self.rate_scale
         # Delta is linear in both values and incoming memory. Keep the small
         # context in scaled units through gate normalization, then restore state units.
         scale = self.recurrence_scale
@@ -344,11 +446,15 @@ class DeltaLayer(nn.Module):
         else:
             if self.scaled_recurrence:
                 v = v * scale
-                memory = memory * scale
+                if not self.subnormal_guard:
+                    memory = memory * scale
             out, memory = self.delta(self.unit_heads(q), self.unit_heads(k), self.tiles(heads(v, c.value_heads)),
                                      self.tiles(beta), self.tiles(rate), memory)
         out = self.gate_norm(out) * self.ff.silu(heads(self.z(x), c.value_heads))
-        if self.scaled_recurrence and not self.valen_recurrence:
+        # With the guard the carried memory stays in scaled units: in state
+        # units many entries are FP16 subnormals, which the ANE flushes to zero
+        # on every chunk boundary.
+        if self.scaled_recurrence and not self.valen_recurrence and not self.subnormal_guard:
             memory = memory / scale
         history = self.pack(extended[..., 1 - c.taps:])
         packed = torch.cat((history, self.pack(memory / scale if self.valen_recurrence else memory)), dim=1)
@@ -400,13 +506,20 @@ class AttendStage(nn.Module):
         self.out = projection(backbone, p + "self_attn.o_proj", c.heads * c.head_dim, c.hidden)
         self.ff = FeedForward(backbone, p)
         self.final = norm(backbone, "norm", c.hidden, 1) if end == len(c.layer_types)-1 else None
+        self.subnormal_guard = backbone.subnormal_guard
 
     def forward(self, hidden_in, query, gate, key, value, mask):
         c = self.cfg
         grouped = query.reshape(1, c.kv_heads, -1, c.head_dim)
-        scores = (grouped * (c.head_dim ** -0.5)) @ key.transpose(2, 3)
+        if self.subnormal_guard:
+            scores = (grouped @ key.transpose(2, 3)) * (c.head_dim ** -0.5)
+        else:
+            scores = (grouped * (c.head_dim ** -0.5)) @ key.transpose(2, 3)
         probs = (scores.reshape(1, c.heads, CHUNK, self.capacity) + mask).softmax(dim=3)
-        attended = probs.reshape_as(scores) @ value
+        if self.subnormal_guard:
+            attended = ((probs.reshape_as(scores) * 16.0) @ value) * (1.0 / 16.0)
+        else:
+            attended = probs.reshape_as(scores) @ value
         x = hidden_in / RESIDUAL_SCALE + self.out(channels(attended.reshape_as(query) * gate.sigmoid()))
         x = self.ff(x)
         return self.final(x) if self.final is not None else x * RESIDUAL_SCALE

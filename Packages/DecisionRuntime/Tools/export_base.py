@@ -108,6 +108,7 @@ def export(profile, checkpoint, output, tiers):
         checkpoint,
         scaled_recurrence=profile in ("valen-4b", "glide-2b", "glide-9b", "elephant-1"),
         valen_recurrence=profile == "valen-4b",
+        subnormal_guard=profile == "glide-2b",
     )
     cfg = backbone.cfg
     ranges = stage_ranges(cfg, pair_before_attention=profile == "elephant-1")

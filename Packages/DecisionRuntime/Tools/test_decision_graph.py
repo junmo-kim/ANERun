@@ -82,13 +82,19 @@ class TextStageTest(unittest.TestCase):
             embedding = model.embed_tokens(ids).transpose(1, 2).unsqueeze(2) * 64
             angles = torch.arange(length)[:, None] * 10_000_000 ** (-torch.arange(0, 8, 2) / 8)
             mask = torch.ones(length, length).triu(1) * -30000
-            for dtype, scaled, atol in [(torch.float32, False, 2e-5), (torch.float16, False, 0.012),
-                                        (torch.float32, True, 2e-5), (torch.float16, True, 0.012)]:
-                with self.subTest(dtype=dtype, scaled=scaled):
-                    backbone = load_weights(tmp, dtype=dtype, scaled_recurrence=scaled)
+            for dtype, scaled, guard, atol in [
+                    (torch.float32, False, False, 2e-5), (torch.float16, False, False, 0.012),
+                    (torch.float32, True, False, 2e-5), (torch.float16, True, False, 0.012),
+                    (torch.float32, True, True, 2e-5), (torch.float16, True, True, 0.012)]:
+                with self.subTest(dtype=dtype, scaled=scaled, guard=guard):
+                    backbone = load_weights(tmp, dtype=dtype, scaled_recurrence=scaled, subnormal_guard=guard)
                     self.assertEqual(stage_ranges(backbone.cfg), [(0, 0), (1, 1)])
                     self.assertEqual(stage_ranges(backbone.cfg, pair_before_attention=True), [(0, 1)])
                     scan = ScanStage(backbone, 0, 0)
+                    if guard:
+                        # The Schur masks partition the strictly lower triangle.
+                        delta = scan.layers[0]
+                        torch.testing.assert_close(delta.pairs + delta.join2 + delta.join4 + delta.join8, delta.strict_lower)
                     query = ScanStage(backbone, 1, 1)
                     attend = AttendStage(backbone, 1, length)
                     state = torch.zeros(1, scan.channels, 1, CHUNK, dtype=dtype)
