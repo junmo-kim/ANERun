@@ -22,6 +22,9 @@ PROFILES = {
     "elephant-1": ("baselabs/elephant-1", "b3f8a93462fb1051a9de031e94a7ff380e254072", "MIT"),
 }
 
+# Profiles exported with power-of-two operand scaling and the Schur block solve.
+GUARDED = ("glide-2b",)
+
 
 def elephant_slots(vocab):
     # The slot alphabet consists of the first 256 single-token uppercase labels
@@ -102,13 +105,14 @@ def export(profile, checkpoint, output, tiers):
     if output.exists():
         raise FileExistsError(output)
     verify_text_checkpoint(checkpoint, repo, revision)
+    guarded = profile in GUARDED
     # Valen layer zero uses larger internal delta units. Packed state and
     # residual I/O retain the existing scale, as do all later recurrence layers.
     backbone = load_weights(
         checkpoint,
         scaled_recurrence=profile in ("valen-4b", "glide-2b", "glide-9b", "elephant-1"),
         valen_recurrence=profile == "valen-4b",
-        subnormal_guard=profile == "glide-2b",
+        subnormal_guard=guarded,
     )
     cfg = backbone.cfg
     ranges = stage_ranges(cfg, pair_before_attention=profile == "elephant-1")
@@ -124,8 +128,11 @@ def export(profile, checkpoint, output, tiers):
         # These physical stages collided with GLiDE's native keys on h17d.
         # Bind lifted tensor bytes only at the entries changed in the qualified product.
         bound_stages = {0, 1, 4, 6, 9, 10, 12, 13, 16, 18, 21, 22} if profile == "elephant-1" else set()
+        # Guarded graphs change by literals as well as weights; name every stage by its content.
+        bind = "content" if guarded else True
         assets = [export_stage(backbone, start, end, i, tiers, stage, block_mask=visual,
-                               repo=repo, license_name=license_name, bind_weights=i in bound_stages)
+                               repo=repo, license_name=license_name,
+                               bind_weights=bind if guarded or i in bound_stages else False)
                   for i, (start, end) in enumerate(ranges)]
         bundle = dict(source=dict(repo=repo, revision=revision), assets=assets, context=tiers[-1],
                       tiers=tiers, width=CHUNK, hidden=cfg.hidden, rotary_dim=cfg.rotary_dim,

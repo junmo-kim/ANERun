@@ -9,6 +9,9 @@ from decision_graph import CHUNK, AttendStage, ScanStage
 
 
 def add_entry(converter, name, module, shapes, outputs, *, bind_weights=False):
+    """`bind_weights` appends a digest to the entry name: True digests the lifted
+    tensors (the qualified Elephant names), "content" also digests the traced
+    graph so literal constants such as operand scales change the name too."""
     from coreai_torch import get_decomp_table
 
     args = tuple(torch.zeros(shape, dtype=torch.float16) for shape in shapes.values())
@@ -26,7 +29,15 @@ def add_entry(converter, name, module, shapes, outputs, *, bind_weights=False):
                 digest.update(len(header).to_bytes(8, "big"))
                 digest.update(header)
                 digest.update(memoryview(data.reshape(-1).view(torch.uint8).numpy()))
-        name = f"{name}_{digest.hexdigest()}"
+        suffix = digest.hexdigest()
+        if bind_weights == "content":
+            # Two packages that differ only in a literal (an operand scale) otherwise
+            # share the compiled identity and reuse each other's specializations.
+            digest.update(program.graph_module.code.encode())
+            # The ANE compiler prefixes internal symbols with the entry name; deep
+            # stages exceed its symbol length limit with a 64-digit suffix.
+            suffix = digest.hexdigest()[:16]
+        name = f"{name}_{suffix}"
     converter.add_exported_program(program, input_names=list(shapes), output_names=outputs,
                                    entrypoint_name=name)
     return name

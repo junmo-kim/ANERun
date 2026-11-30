@@ -215,7 +215,8 @@ struct Manifest: Decodable {
     let digest = name[name.index(after: split)...].utf8
     let logical = String(name[..<split])
     let shortVision = digest.count == 8 && (logical == "p256" || logical == "p1024")
-    guard digest.count == 64 || shortVision,
+    // 64 digits bind weights; 16 digits bind the whole stage content (`bind_weights="content"`).
+    guard digest.count == 64 || digest.count == 16 || shortVision,
       digest.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
     else { return name }
     return logical

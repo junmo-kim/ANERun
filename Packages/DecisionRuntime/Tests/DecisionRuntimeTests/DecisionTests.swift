@@ -24,6 +24,13 @@ final class DecisionTests: XCTestCase {
       XCTAssertEqual(Manifest.logicalFunction(name), name)
     }
   }
+  func testContentBoundStageNamesResolve() {
+    XCTAssertEqual(Manifest.logicalFunction("scan5_0123456789abcdef"), "scan5")
+    XCTAssertEqual(Manifest.logicalFunction("attend3c4096_" + String(repeating: "a", count: 64)), "attend3c4096")
+    for name in ["scan5_0123456789abcde", "scan5_0123456789abcdeg", "scan5_0123456789ABCDEF"] {
+      XCTAssertEqual(Manifest.logicalFunction(name), name)
+    }
+  }
   func testPinnedTokenIDsAndMixerReadouts() throws {
     let tokenizer = try BPETokenizer(root)
     let fixtures = try root.decode("goldens.json", as: [Fixture].self)
