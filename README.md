@@ -114,6 +114,8 @@ To override the source, give both `--repo OWNER/NAME` and `--revision` with a fu
 
 Installs for the same model share a lock. Each model has its own active revision, and the installer switches it atomically after verification and warmup. `anerun models path --model ID` shows the selected package. `anerun models warm --model ID` prepares it after a change to the package path, macOS build, executable or context limit. `serve` also warms and self-tests before reporting ready.
 
+Installs keep earlier revisions, and every decision model you load leaves a device specialization in `~/Library/Application Support/coreai-cache`, which macOS does not clear. `anerun models prune` lists revisions that no `current` pointer names, cached specializations that no remaining revision uses, and caches left from earlier macOS builds; add `--apply` to remove them. Pass `--keep DIR` for decision bundles you run with `--model-dir` outside the data directory. Specializations changed within the last day are kept, because another data directory may be installing.
+
 The release binary is ad-hoc signed. A tarball downloaded with a browser carries a quarantine attribute; clear it with `xattr -d com.apple.quarantine anerun` (Homebrew, mise and curl do not set it).
 
 ## Usage

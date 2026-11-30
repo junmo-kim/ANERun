@@ -15,6 +15,7 @@ enum CLI {
           anerun doctor [--verify] [--format yaml|json]
           anerun models path | verify | warm
           anerun models install --model ID [--from DIR | --repo R --revision COMMIT]
+          anerun models prune [--keep BUNDLE ...] [--apply]   List (or remove) inactive revisions and unused Core AI caches
           anerun bench [--sizes 32,128,...] [--repeat N] [--image PATH] [--concurrency N] [--buckets]
                          [--breakdown] [--settle SECONDS] [--format yaml|json]
           anerun serve        HTTP: OpenAI /v1/embeddings, /v1/models, /health, POST /tokenize, /detokenize,
@@ -301,13 +302,15 @@ struct DoctorCommand: Command {
 // MARK: - models
 
 struct ModelsCommand: Command {
-    let spec = ArgumentSpec(values: ["format", "repo", "revision", "from"], flags: [])
+    let spec = ArgumentSpec(values: ["format", "repo", "revision", "from", "keep"], flags: ["apply"])
 
     func run(_ arguments: ParsedArguments, config: Config, format: OutputFormat) async throws(ServiceError) -> ExitCode {
         guard let action = arguments.positionals.first, arguments.positionals.count == 1 else {
-            throw .badRequest("missing_action", "models needs one of: path, verify, warm, install")
+            throw .badRequest("missing_action", "models needs one of: path, verify, warm, install, prune")
         }
         switch action {
+        case "prune":
+            return try prune(arguments, config: config, format: format)
         case "path":
             Output.data(config.modelDirectory.path)
             return .success
@@ -349,8 +352,45 @@ struct ModelsCommand: Command {
             }
             return try await install(source, model: model, config: config, format: format)
         default:
-            throw .badRequest("unknown_action", "unknown models action \(action); use path, verify, warm or install")
+            throw .badRequest("unknown_action", "unknown models action \(action); use path, verify, warm, install or prune")
         }
+    }
+
+    /// Lists unused revisions and Core AI specializations; `--apply` removes them while holding every install lock.
+    func prune(_ arguments: ParsedArguments, config: Config, format: OutputFormat) throws(ServiceError) -> ExitCode {
+        let root: URL
+        do { root = try PortableDecision.nativeCacheRoot() } catch {
+            throw ServiceError(.internal, "prune_failed", "cannot locate the Core AI cache: \(error)")
+        }
+        let keep = arguments.values("keep").map {
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        }
+        var locks: [InstallLock] = []
+        let plan: ModelPrune.Plan
+        do {
+            plan = try ModelPrune.plan(
+                dataDirectory: config.dataDirectory, cacheBuilds: root.deletingLastPathComponent().deletingLastPathComponent(),
+                build: root.deletingLastPathComponent().lastPathComponent, process: root.lastPathComponent, keep: keep,
+                lock: { store in
+                    guard let lock = try? InstallLock.acquire(in: store, wait: false) else { return false }
+                    locks.append(lock)
+                    return true
+                })
+        } catch {
+            throw ServiceError(.internal, "prune_failed", "cannot inspect \(config.dataDirectory.path): \(error)")
+        }
+        let apply = arguments.has("apply")
+        if apply {
+            for item in plan.items {
+                do { try FileManager.default.removeItem(at: item.path) } catch {
+                    throw ServiceError(.internal, "prune_failed", "cannot remove \(item.path.path): \(error.localizedDescription)")
+                }
+                Log.info("removed \(item.path.path)")
+            }
+        }
+        withExtendedLifetime(locks) {}
+        Output.data(ModelPrune.report(plan, applied: apply), format: format)
+        return .success
     }
 
     func verify(_ config: Config, format: OutputFormat) throws(ServiceError) -> ExitCode {
