@@ -22,9 +22,10 @@ Install the model that fits your task. Each command downloads a pinned source pa
 |---|---|---:|---|---|
 | [Valen-4B](https://huggingface.co/junmo-k/valen-4b-ane) | Text, structured state, optional image | 9.75 GB | M4 Mac mini (h16g) | Apache-2.0 |
 | [Elephant-1](https://huggingface.co/junmo-k/elephant-1-ane) | Text, structured state, optional image | 18.84 GB | M5 Ultra Mac Studio (h17d) | MIT; Qwen base terms included |
+| [GLiDE-2B](https://huggingface.co/junmo-k/glide-2b-ane) | Text and structured state | 3.77 GB | M4 Mac mini (h16g) | Fastino Community License |
 | [GLiDE-9B](https://huggingface.co/junmo-k/glide-9b-ane) | Text and structured state | 15.88 GB | M5 Ultra Mac Studio (h17d) | Fastino Community License |
 
-**Built with Fastino GLiDE.** See the linked model cards for licensing and comparisons with the original checkpoints.
+**Built with Fastino GLiDE.** See the linked model cards for licensing and comparisons with the original checkpoints. The Fastino Community License requires a separate agreement with Fastino for production commercial use by organizations above its annual revenue threshold.
 
 ```sh
 anerun models install --model elephant-1
@@ -32,6 +33,8 @@ anerun serve --model elephant-1 --port 8391
 ```
 
 On a 16 GiB M4 Mac mini, select Valen explicitly with `anerun models install --model valen-4b` and `anerun serve --model valen-4b --port 8391`. On the final v0.3.1 executable, six short text inputs took 0.76–1.54 s on the first HTTP request to a fresh server and 0.38–0.45 s on the immediate repeat. A 133-token image request took 1.40 s and 0.82 s respectively. A larger image and a 456-token text input each took roughly 1.4–1.5 s on repeat in a separate traced run. Keeping the model loaded saves first-request time and consumes accelerator memory between requests. [Installation, memory and parity measurements](docs/PERFORMANCE.md#valen-4b-on-apple-m4)
+
+GLiDE-2B is the fastest decision model on the M4: `anerun models install --model glide-2b`, then `anerun serve --model glide-2b --port 8391`. It accepts prompts of up to 4,096 tokens. A warm server answered 44 short English and Korean inputs in 143 ms (median) and eight inputs of 622–3,105 tokens in 1.71 s. All 52 answers matched the original model run in FP32; candidate probabilities differed by at most 0.0036. [Measurements](docs/PERFORMANCE.md#glide-2b-on-apple-m4)
 
 For GLiDE-9B, use `anerun models install --model glide-9b` and select `--model glide-9b` when serving.
 

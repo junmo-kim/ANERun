@@ -28,6 +28,19 @@ For `6bbbfc2a`, starting with the 9.75 GB source package already on disk, compil
 
 In a separate run of the same image with `6bbbfc2a`, the highest sampled server RSS during inference was 49.3 MiB. With the model loaded and idle, the system-wide ANE driver reported 8.85 GiB. Five seconds after idle unload it reported 3.11 MiB. Use a positive `--idle-timeout` to release the model between bursts. The next request then pays the load cost again.
 
+## GLiDE-2B on Apple M4
+
+Measured on a 16 GiB M4 Mac mini (h16g), macOS 27.0.1, with a local release build of 0.3.3. The reference is the pinned original checkpoint run through the publisher's code in FP32 on the CPU. The test set has 44 short inputs (22 English and 22 Korean; choice and yes/no questions) and 8 inputs of 622–3,105 tokens that cross several 128-token chunks. Each value below is the largest absolute candidate-probability difference for an input.
+
+| Inputs | Answers matching | Median | 90th percentile | Largest | Warm HTTP latency (median) |
+|---|---:|---:|---:|---:|---:|
+| 44 short (69–142 tokens) | 44/44 | 0.00040 | 0.0017 | 0.0036 | 143 ms |
+| 8 long (622–3,105 tokens) | 8/8 | 0.00067 | 0.0024 | 0.0024 | 1.71 s |
+
+With the 3.77 GB source already on disk, `anerun models install --model glide-2b --from DIR` compiled, verified and prepared the package in 337 s. The first request to a new server after installation took 2.47 s. With the model loaded, the server's RSS was 70 MB and system-wide wired memory was 3.2 GB higher than after the server stopped.
+
+The FP16 graph of 0.3.2 and earlier differed from the same reference by up to 0.022 on the short inputs and 0.023 on the long ones (Mac Studio, all tiers). Three Neural Engine behaviours caused most of it. Products below the FP16 normal range are flushed to zero, so matrix operands are now scaled by powers of two. The block solve of the recurrent layers formed powers of the decay matrix in the thousands before they cancelled, so it now uses Schur complements whose intermediates stay bounded. The softplus behind the decay rate lowered to an FP16 `log(1 + u)` that returns zero for slow heads, so the rate is now computed from a shifted exponent and a series.
+
 ## pplx-embed-v1-0.6b on Apple M4
 
 Measured with the Swift release build on a 16 GiB Mac mini, macOS 27.0.1.
