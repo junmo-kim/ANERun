@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.3
+
+[GLiDE-2B](https://huggingface.co/junmo-k/glide-2b-ane) brings fast local decisions to the M4 Mac mini (h16g) on macOS 27: `anerun models install --model glide-2b`. The package accepts prompts of up to 4,096 tokens. On 52 English and Korean test inputs of 69–3,105 tokens, every answer matched the original model run in FP32, and candidate probabilities differed by at most 0.0036. A warm server answered short inputs in 143 ms (median). GLiDE is distributed under the Fastino Community License, which requires a separate agreement for production commercial use above its revenue threshold.
+
+`anerun models prune` lists inactive model revisions and unused Core AI specializations, which macOS keeps in `~/Library/Application Support/coreai-cache` and does not clear on its own; `--apply` removes them.
+
 ## v0.3.2
 
 EmbeddingGemma 2 is closer to the original model. Short queries of up to 128 tokens now reach a median cosine of 0.999995 to the original fp32 vectors (was 0.999972), texts over 2,048 tokens a lowest cosine of 0.999993 (was 0.999902), and images a median of 0.999984 (was 0.999979). Texts of 129–2,048 tokens give the same vectors as before, so existing indexes stay valid: on the public test set, new queries against old document vectors returned the same top five results for all 48 queries. On an M4 over HTTP, an 8,192-token text takes 1.33 s instead of 1.44 s and an image 518 ms instead of 488 ms; short queries and texts up to 2,048 tokens take the same time as before. To switch an existing installation, run `anerun models install --model embeddinggemma-2`; until then `anerun serve` and `anerun doctor` print a reminder.
