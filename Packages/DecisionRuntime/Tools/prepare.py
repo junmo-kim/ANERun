@@ -80,7 +80,7 @@ def compile_stage(asset, path, arch, digest, max_attempts=DEFAULT_COMPILE_ATTEMP
 
 
 def normalize_schedule(manifest):
-    if "execution" not in manifest and manifest["source"]["repo"] == "fastino/GLiDE-2B":
+    if "execution" not in manifest and manifest["source"]["repo"] in ("fastino/GLiDE-0.8B", "fastino/GLiDE-2B"):
         if manifest["attention_mode"] != "noncausal_full_attention":
             raise ValueError("Unsupported attention mask")
         count = len(manifest["assets"])

@@ -51,6 +51,19 @@
     },
     "revision": "b3f8a93462fb1051a9de031e94a7ff380e254072"
   },
+  "fastino/GLiDE-0.8B": {
+    "files": {
+      "chat_template.jinja": "c0c686f9c38d70d179fb7b5f5aa7530bc913dda3",
+      "config.json": "715f0448b9d38103211f0ad88bbb4d6e4f4be8c9",
+      "decision_config.json": "c828c220a76abc41024b93a6452c706081a4d2cb",
+      "model-00001-of-00001.safetensors": "9c69993e877d713d6daf175681d56c1bdc2524eb8753f0ec6d3772f81bcb107a",
+      "model.safetensors.index.json": "f4dbaf6fa71d50b173e15154c6adfcb51290a6ca",
+      "readout.safetensors": "063bbfcc74526c02bd9112698e62012739155c051155675be07721627f3beb20",
+      "tokenizer.json": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+      "tokenizer_config.json": "d1a20cc3a8838d08eca9de8a7b84d510d60a0524"
+    },
+    "revision": "34f575d63c5c8fdc608e59cd8bcc649064904835"
+  },
   "fastino/GLiDE-2B": {
     "files": {
       "chat_template.jinja": "c0c686f9c38d70d179fb7b5f5aa7530bc913dda3",

@@ -25,7 +25,7 @@ def main():
     p.add_argument("executable", type=Path)
     p.add_argument("bundle", type=Path)
     p.add_argument("fixtures", type=Path)
-    p.add_argument("model", choices=["valen-4b", "glide-2b", "glide-9b"])
+    p.add_argument("model", choices=["valen-4b", "glide-0.8b", "glide-2b", "glide-9b"])
     p.add_argument("out", type=Path)
     p.add_argument("--all-goldens", action="store_true", help="time every reference case instead of the length sweep")
     args = p.parse_args()

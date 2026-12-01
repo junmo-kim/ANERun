@@ -1,6 +1,7 @@
 /// Identity shared by the installer, explicit model selector and decision runtime.
 public enum DecisionProfile: String, CaseIterable, Sendable {
     case valen4B = "valen-4b"
+    case glide08B = "glide-0.8b"
     case glide2B = "glide-2b"
     case glide9B = "glide-9b"
     case elephant1 = "elephant-1"
@@ -15,6 +16,7 @@ public enum DecisionProfile: String, CaseIterable, Sendable {
         case .kDecision9B: return "ONYULTEA/K-Decision-9B"
         case .elephant1: return "baselabs/elephant-1"
         case .valen4B: return "Valen-Team/Valen-Decision-1.5-4B"
+        case .glide08B: return "fastino/GLiDE-0.8B"
         case .glide2B: return "fastino/GLiDE-2B"
         case .glide9B: return "fastino/GLiDE-9B"
         }
@@ -27,6 +29,7 @@ public enum DecisionProfile: String, CaseIterable, Sendable {
         case .kDecision9B: return "29e7d96e37de0c29b498d390dfb38d1e38c17339"
         case .elephant1: return "b3f8a93462fb1051a9de031e94a7ff380e254072"
         case .valen4B: return "9b0cacc976d7fb72f252ee1adb1564f5f15e462c"
+        case .glide08B: return "34f575d63c5c8fdc608e59cd8bcc649064904835"
         case .glide2B: return "00f122c120cdeed82284106cb77d9bab5a50ad16"
         case .glide9B: return "ab54df5acba0eebf7df45560ffdaacd64e32df3b"
         }

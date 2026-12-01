@@ -17,13 +17,14 @@ from decision_graph import CHUNK, execution_schedule, load_weights, stage_ranges
 
 PROFILES = {
     "valen-4b": ("Valen-Team/Valen-Decision-1.5-4B", "9b0cacc976d7fb72f252ee1adb1564f5f15e462c", "Apache-2.0"),
+    "glide-0.8b": ("fastino/GLiDE-0.8B", "34f575d63c5c8fdc608e59cd8bcc649064904835", "Fastino Community License"),
     "glide-2b": ("fastino/GLiDE-2B", "00f122c120cdeed82284106cb77d9bab5a50ad16", "Fastino Community License"),
     "glide-9b": ("fastino/GLiDE-9B", "ab54df5acba0eebf7df45560ffdaacd64e32df3b", "Fastino Community License"),
     "elephant-1": ("baselabs/elephant-1", "b3f8a93462fb1051a9de031e94a7ff380e254072", "MIT"),
 }
 
 # Profiles exported with power-of-two operand scaling and the Schur block solve.
-GUARDED = ("glide-2b", "glide-9b")
+GUARDED = ("glide-0.8b", "glide-2b", "glide-9b")
 
 
 def elephant_slots(vocab):
@@ -110,7 +111,7 @@ def export(profile, checkpoint, output, tiers):
     # residual I/O retain the existing scale, as do all later recurrence layers.
     backbone = load_weights(
         checkpoint,
-        scaled_recurrence=profile in ("valen-4b", "glide-2b", "glide-9b", "elephant-1"),
+        scaled_recurrence=profile in ("valen-4b", "glide-0.8b", "glide-2b", "glide-9b", "elephant-1"),
         valen_recurrence=profile == "valen-4b",
         subnormal_guard=guarded,
         # GLiDE-9B's late MLP outputs reach ~110; x256 would leave 2.3x FP16 headroom.

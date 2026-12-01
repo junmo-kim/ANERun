@@ -7,10 +7,11 @@ Qwen3.5 backbone and vision tower run in FP16; the Mixer runs in FP32.
 https://huggingface.co/Valen-Team/Valen-Decision-1.5-4B
 
 Built with Fastino GLiDE when the optional GLiDE models are selected.
-GLiDE is developed by Fastino Inc., copyright 2026. GLiDE-2B and GLiDE-9B are
+GLiDE is developed by Fastino Inc., copyright 2026. GLiDE-0.8B, GLiDE-2B and GLiDE-9B are
 modified Qwen3.5 models developed by Alibaba Cloud. The optional adapters implement
 the published prompt and response formats. The Fastino Community Licenses and original
 Qwen licenses govern the corresponding upstream model materials.
+https://huggingface.co/fastino/GLiDE-0.8B/tree/34f575d63c5c8fdc608e59cd8bcc649064904835
 https://huggingface.co/fastino/GLiDE-2B/tree/00f122c120cdeed82284106cb77d9bab5a50ad16
 https://huggingface.co/fastino/GLiDE-9B/tree/ab54df5acba0eebf7df45560ffdaacd64e32df3b
 
