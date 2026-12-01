@@ -17,6 +17,19 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def prepared_assets(node):
+    """Every compiled asset entry, including GLiDE-9B's operator groups."""
+    if isinstance(node, dict):
+        if "asset" in node:
+            yield node
+        else:
+            for value in node.values():
+                yield from prepared_assets(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from prepared_assets(value)
+
+
 def assemble(prepared, source, output):
     manifest = json.loads((prepared / "model.json").read_text())
     arch = manifest.pop("architecture")
@@ -26,7 +39,7 @@ def assemble(prepared, source, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "portable"
         stage.mkdir()
-        for item in manifest["assets"]:
+        for item in prepared_assets(manifest):
             if not item["asset"].endswith(suffix):
                 raise ValueError(f"Expected a prepared asset: {item['asset']}")
             name = item["asset"].removesuffix(suffix) + ".aimodel"

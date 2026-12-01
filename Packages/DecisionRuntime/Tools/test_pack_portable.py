@@ -39,6 +39,27 @@ class PackPortableTest(unittest.TestCase):
             self.assertEqual(manifest["assets"][0]["asset"], "stage0.aimodel")
             self.assertEqual((out / "licenses" / "Qwen.txt").read_text(), "q")
 
+    def test_operator_groups(self):
+        # GLiDE-9B keeps lookup banks and its head outside the stage list.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prepared, source = self.fixture(root)
+            manifest = json.loads((prepared / "model.json").read_text())
+            stage = manifest["assets"][0]
+            for name in ("lookup0", "head"):
+                (prepared / f"{name}.h16g.aimodelc").mkdir()
+                (source / f"{name}.aimodel").mkdir()
+                (source / f"{name}.aimodel" / "main.mlirb").write_bytes(b"graph")
+            manifest["embedding_lookup"] = {"bank_size": 4096, "assets": [
+                dict(stage, asset="lookup0.h16g.aimodelc", functions=["lookup0"])]}
+            manifest["decision_head"] = dict(stage, asset="head.h16g.aimodelc", functions=["readout"])
+            (prepared / "model.json").write_text(json.dumps(manifest))
+            assemble(prepared, source, root / "out")
+            out = json.loads((root / "out" / "model.json").read_text())
+            self.assertEqual(out["embedding_lookup"]["assets"][0]["asset"], "lookup0.aimodel")
+            self.assertEqual(out["decision_head"]["asset"], "head.aimodel")
+            self.assertTrue((root / "out" / "head.aimodel" / "main.mlirb").is_file())
+
     def test_rejects_changed_graph(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
