@@ -72,6 +72,8 @@ class Backbone:
     valen_recurrence: bool = False
     # Power-of-two operand scaling and a Schur-complement block solve (GLiDE-2B).
     subnormal_guard: bool = False
+    # Input scale of the guarded MLP down projections (weights stay x32).
+    guard_down_scale: float = 8.0
 
     def weight(self, name, shape, *, offset=0):
         tensor = self.reader.get_tensor(self.prefix + name)
@@ -83,7 +85,7 @@ class Backbone:
 
 
 def load_weights(path, *, dtype=torch.float16, scaled_recurrence=False, valen_recurrence=False,
-                 subnormal_guard=False):
+                 subnormal_guard=False, guard_down_scale=8.0):
     path = Path(path)
     root = json.loads((path / "config.json").read_text())
     t = root.get("text_config", root)
@@ -112,7 +114,8 @@ def load_weights(path, *, dtype=torch.float16, scaled_recurrence=False, valen_re
             or set(cfg.layer_types) - {"linear_attention", "full_attention"}
             or len(cfg.layer_types) != t["num_hidden_layers"] or cfg.layer_types[-1] != "full_attention"):
         raise ValueError("Unsupported Qwen3.5 text dimensions or layer order")
-    return Backbone(cfg, reader, prefix, dtype, scaled_recurrence, valen_recurrence, subnormal_guard)
+    return Backbone(cfg, reader, prefix, dtype, scaled_recurrence, valen_recurrence, subnormal_guard,
+                    guard_down_scale)
 
 
 def stage_ranges(cfg, *, pair_before_attention=False):
@@ -209,7 +212,8 @@ class FeedForward(nn.Module):
             # factors there keep its large outputs inside the FP16 range.
             last = prefix.endswith(f"layers.{len(cfg.layer_types) - 1}.")
             inner, down = (lambda w: ScaledPointwise(w, 32.0, 4.0)), (
-                (lambda w: ScaledPointwise(w, 8.0, 2.0)) if last else (lambda w: ScaledPointwise(w, 32.0, 8.0)))
+                (lambda w: ScaledPointwise(w, 8.0, 2.0)) if last
+                else (lambda w: ScaledPointwise(w, 32.0, bb.guard_down_scale)))
         else:
             inner = down = pointwise
         self.gate = nn.ModuleList(inner(w) for w in bb.weight(p + "gate_proj.weight", shape).split(width))
@@ -372,12 +376,15 @@ class DeltaLayer(nn.Module):
         # 2^-11 rounding near 1, subnormal flush on slow heads, and FP16 overflow.
         # Grouping the decay increment with the tile update prevents FP16 addition
         # from absorbing tiny slow-head decay back into memory on every tile.
-        lp_end = log_prefix[:, :, -1:, :]
-        e_fast = (lp_end + 0.125).clamp_max(0.0).exp()
-        lp_s = lp_end.clamp_min(-0.125)
-        expm1_s64 = lp64[:, :, -1:, :].clamp_min(-8.0) * (
+        # Evaluate both factors on the whole prefix, take the tile-end row and
+        # widen it to the value width. The h17d DMA validator rejects the drop
+        # cache hint the compiler assigns to sources with a stride of 63 bytes or
+        # less, such as sliced [tiles,H,1,1] rows broadcast into the memory tile.
+        lp_s = log_prefix.clamp_min(-0.125)
+        e_fast = (log_prefix + 0.125).clamp_max(0.0).exp()[:, :, -1:, :].expand(-1, -1, 1, self.cfg.value_dim)
+        expm1_s64 = (lp64.clamp_min(-8.0) * (
             1.0 + lp_s * (0.5 + lp_s * ((1.0 / 6.0) + lp_s * ((1.0 / 24.0) + lp_s * (1.0 / 120.0))))
-        )
+        ))[:, :, -1:, :].expand(-1, -1, 1, self.cfg.value_dim)
         outputs = []
         for i in range(CHUNK // TILE):
             sl = slice(i, i + 1)

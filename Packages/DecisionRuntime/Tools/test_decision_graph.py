@@ -13,6 +13,24 @@ from decision_graph import CHUNK, AttendStage, ScanStage, load_weights, stage_ra
 from text_norm import BoundedRMSNorm
 
 
+def tiny_checkpoint(path):
+    cfg = Qwen3_5TextConfig(
+        hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        num_key_value_heads=2, head_dim=16, layer_types=["linear_attention", "full_attention"],
+        linear_conv_kernel_dim=4, linear_key_head_dim=16, linear_value_head_dim=16,
+        linear_num_key_heads=2, linear_num_value_heads=4, vocab_size=100,
+        rope_parameters=dict(rope_theta=10_000_000, rope_type="default", partial_rotary_factor=0.5,
+                             mrope_section=[1, 1, 2], mrope_interleaved=True),
+    )
+    cfg._attn_implementation = "eager"
+    model = Qwen3_5TextModel(cfg).eval()
+    model.layers[0].linear_attn.A_log.uniform_(-1, 1)
+    model.layers[0].linear_attn.dt_bias.uniform_(-3, 0)
+    cfg.save_pretrained(path)
+    save_file({"model." + k: v for k, v in model.state_dict().items()}, Path(path) / "model.safetensors")
+    return cfg, model
+
+
 class TextStageTest(unittest.TestCase):
     def test_first_layer_scale_does_not_follow_stage_boundaries(self):
         cfg = SimpleNamespace(layer_types=("linear_attention",) * 3)
@@ -58,24 +76,33 @@ class TextStageTest(unittest.TestCase):
         torch.testing.assert_close(exported(rows).double(), gold, rtol=0.003, atol=0.0005)
 
     @torch.inference_mode()
+    def test_guarded_scan_has_no_pointwise_chain_on_tile_end_rows(self):
+        # On h17d the large-model ANE compiler aborts ("Invalid TD exists") when
+        # exp or clamp runs on rows sliced to one tile end ([tiles,H,1,1]).
+        with tempfile.TemporaryDirectory() as tmp, torch.random.fork_rng(devices=[]):
+            torch.manual_seed(314)
+            tiny_checkpoint(tmp)
+            scan = ScanStage(load_weights(tmp, scaled_recurrence=True, subnormal_guard=True), 0, 0)
+            inputs = (torch.zeros(1, 64, 1, CHUNK, dtype=torch.float16),
+                      torch.zeros(1, scan.channels, 1, CHUNK, dtype=torch.float16))
+            graph = torch.export.export(scan, inputs).graph
+        ops = {torch.ops.aten.exp.default, torch.ops.aten.clamp.default,
+               torch.ops.aten.clamp_min.default, torch.ops.aten.clamp_max.default}
+        sliced = [n.name for n in graph.nodes if n.target in ops and n.meta["val"].shape[-2:] == (1, 1)]
+        self.assertEqual(sliced, [])
+        # A [tiles,H,1,1] factor broadcast into the memory tile is the same short-stride DMA source.
+        def shape(arg):
+            return tuple(arg.meta["val"].shape) if isinstance(arg, torch.fx.Node) and "val" in arg.meta else ()
+        broadcast = [n.name for n in graph.nodes if n.target == torch.ops.aten.mul.Tensor
+                     and any(shape(a)[-2:] == (1, 1) for a in n.args)
+                     and any(shape(a)[-2:] == (16, 16) for a in n.args)]
+        self.assertEqual(broadcast, [])
+
+    @torch.inference_mode()
     def test_cached_chunks(self):
         with tempfile.TemporaryDirectory() as tmp, torch.random.fork_rng(devices=[]):
             torch.manual_seed(314)
-            cfg = Qwen3_5TextConfig(
-                hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
-                num_key_value_heads=2, head_dim=16, layer_types=["linear_attention", "full_attention"],
-                linear_conv_kernel_dim=4, linear_key_head_dim=16, linear_value_head_dim=16,
-                linear_num_key_heads=2, linear_num_value_heads=4, vocab_size=100,
-                rope_parameters=dict(rope_theta=10_000_000, rope_type="default", partial_rotary_factor=0.5,
-                                     mrope_section=[1, 1, 2], mrope_interleaved=True),
-            )
-            cfg._attn_implementation = "eager"
-            model = Qwen3_5TextModel(cfg).eval()
-            model.layers[0].linear_attn.A_log.uniform_(-1, 1)
-            model.layers[0].linear_attn.dt_bias.uniform_(-3, 0)
-            cfg.save_pretrained(tmp)
-            save_file({"model." + k: v for k, v in model.state_dict().items()},
-                      Path(tmp) / "model.safetensors")
+            cfg, model = tiny_checkpoint(tmp)
             length = 2 * CHUNK
             ids = torch.randint(0, cfg.vocab_size, (1, length))
             expected = model(input_ids=ids, use_cache=False).last_hidden_state

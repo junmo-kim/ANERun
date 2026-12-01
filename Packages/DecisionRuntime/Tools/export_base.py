@@ -23,7 +23,7 @@ PROFILES = {
 }
 
 # Profiles exported with power-of-two operand scaling and the Schur block solve.
-GUARDED = ("glide-2b",)
+GUARDED = ("glide-2b", "glide-9b")
 
 
 def elephant_slots(vocab):
@@ -113,6 +113,8 @@ def export(profile, checkpoint, output, tiers):
         scaled_recurrence=profile in ("valen-4b", "glide-2b", "glide-9b", "elephant-1"),
         valen_recurrence=profile == "valen-4b",
         subnormal_guard=guarded,
+        # GLiDE-9B's late MLP outputs reach ~110; x256 would leave 2.3x FP16 headroom.
+        guard_down_scale=4.0 if profile == "glide-9b" else 8.0,
     )
     cfg = backbone.cfg
     ranges = stage_ranges(cfg, pair_before_attention=profile == "elephant-1")
