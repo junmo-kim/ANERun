@@ -11,7 +11,7 @@ Run local embeddings and decisions on Apple silicon with one Swift executable. E
 | [embeddinggemma-2](https://huggingface.co/junmo-k/embeddinggemma-2-ane) | Text and images | 8,192 tokens | 768 normalized values, or normalized prefixes of 512, 256 or 128 |
 | [pplx-embed-v1-0.6b](https://huggingface.co/junmo-k/pplx-embed-v1-0.6b-ane) | Text | 32,768 tokens | 1,024 signed int8 values, with prefixes of 1–1,024 |
 | [qwen3-embedding-0.6b](https://huggingface.co/junmo-k/qwen3-embedding-0.6b-ane) | Text | 32,768 tokens including EOS | Normalized float vector, 32–1,024 dimensions (default 1,024) |
-| mistral-multimodal-embed (install with `--from DIR`) | Text, images and videos (16 frames) in one space | 131,072 tokens including `<s>` and `</s>` | 1,024 normalized float values |
+| [mistral-multimodal-embed](https://huggingface.co/junmo-k/mistral-multimodal-embed-ane) | Text, images and videos (16 frames) in one space | 131,072 tokens including `<s>` and `</s>` | 1,024 normalized float values |
 
 Each server process serves one model. Select it with `--model ID` or point to a verified local package with `--model-dir DIR`. For a v0.1.1 configuration, add `--model embeddinggemma-2` or set `ANERUN_MODEL=embeddinggemma-2` to keep using its existing package. Keep each index and its queries on the same model and dimensions.
 
@@ -158,10 +158,10 @@ anerun embed --model embeddinggemma-2 --image photo.jpg --dimensions 256
 
 ### Mistral-Multimodal-Embed: text, images and videos
 
-[Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) puts texts, images and short videos into one 1,024-dimensional space, so a text query can rank photos and clips. Build the package with [`tools/convert`](tools/convert/README.md#mistral-multimodal-embed-1b-text) and install it from that directory:
+[Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) puts texts, images and short videos into one 1,024-dimensional space, so a text query can rank photos and clips. The installer downloads about 2.4 GB and compiles the packages on your Mac (335 s on an M4). To build the package yourself, see [`tools/convert`](tools/convert/README.md#mistral-multimodal-embed-1b-text) and add `--from DIR`.
 
 ```sh
-anerun models install --model mistral-multimodal-embed --from DIR
+anerun models install --model mistral-multimodal-embed
 anerun embed --model mistral-multimodal-embed "a dog catching a frisbee on the beach"
 anerun embed --model mistral-multimodal-embed --image photo.jpg
 anerun embed --model mistral-multimodal-embed --video clip.mp4

@@ -260,7 +260,7 @@ video stayed warm (three rounds of 2,048 tokens, an image, a query and a video).
 loading and warming, with a peak of 404 MiB; with `--max-tokens 8192` it was
 1.1–1.2 GiB with a peak of 1.45 GiB (the tiled path's buffers). The installed
 package (2.4 GB to download) takes 4.2 GB with the compiled copies of both
-packages. `anerun models install --model mistral-multimodal-embed --from DIR`
+packages. `anerun models install --model mistral-multimodal-embed --from DIR` with the published files
 took 335 s on the M4, almost all of it the first Neural Engine compile, and ran
 all 11 self-tests of the default cap (five packed text functions and six vision
 functions); `anerun doctor` then reported the package ready and warm.

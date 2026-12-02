@@ -77,7 +77,9 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
         switch self {
         case .decision(let profile): return ModelSource(repository: profile.repository, revision: "UNPUBLISHED")
         case .embeddingGemma2: return .pinned
-        case .mistralMultimodalEmbed: return ModelSource(repository: "junmo-k/mistral-multimodal-embed-ane", revision: "UNPUBLISHED")
+        case .mistralMultimodalEmbed:
+            return ModelSource(repository: "junmo-k/mistral-multimodal-embed-ane", revision: "203e08f0092ab2b3b13b1e0cb97188261bd24d89",
+                               manifestSHA256: "4eed54b7d2b125543ae09267a1bc522819c452da55ae1ec1746f0f19f0fb7b49")
         case .qwen3Embedding:
             return ModelSource(repository: "junmo-k/qwen3-embedding-0.6b-ane", revision: "e3f5851431a491dd7a76436b82df048f798b2744",
                                manifestSHA256: "69c6571f9a726803f0d0b6edb055d372776e521d44e7b37d2c87ff89c55e4da8")

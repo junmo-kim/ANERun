@@ -17,7 +17,7 @@ user_invocable: true
 
 `anerun` embeds texts, images and videos on the Neural Engine. Put the binary on your `PATH` (README → Install)
 and install a model once with `anerun models install --model ID`. Select `embeddinggemma-2` for
-text and images, `mistral-multimodal-embed` (installed with `--from DIR`) for texts up to 131,072 tokens, images and
+text and images, `mistral-multimodal-embed` for texts up to 131,072 tokens, images and
 videos, or `pplx-embed-v1-0.6b` or `qwen3-embedding-0.6b` for text. Pass `--model ID`, set `ANERUN_MODEL=ID`, or
 use `--model-dir DIR` for a local package. The commands below assume you set `ANERUN_MODEL`.
 Output is YAML by default. Add
