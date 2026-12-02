@@ -50,6 +50,17 @@ def assemble(prepared, source, output):
                 raise ValueError(f"Source bytes differ from the prepared manifest: {name}")
             shutil.copytree(graph, stage / name)
             item["asset"] = name
+        if manifest.get("vision_asset"):
+            if not manifest["vision_asset"].endswith(suffix):
+                raise ValueError(f"Expected a prepared asset: {manifest['vision_asset']}")
+            name = manifest["vision_asset"].removesuffix(suffix) + ".aimodel"
+            graph = source / name
+            if graph.is_symlink() or any(p.is_symlink() for p in graph.rglob("*")):
+                raise ValueError(f"Unexpected link in {name}")
+            if digest(graph / "main.mlirb") != manifest["vision_source_hash"]:
+                raise ValueError(f"Source bytes differ from the prepared manifest: {name}")
+            shutil.copytree(graph, stage / name)
+            manifest["vision_asset"] = name
         for path in prepared.iterdir():
             if path.name == "model.json" or path.name.endswith(".aimodelc") or path.name.startswith("."):
                 continue

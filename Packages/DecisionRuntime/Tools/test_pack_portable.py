@@ -53,12 +53,20 @@ class PackPortableTest(unittest.TestCase):
             manifest["embedding_lookup"] = {"bank_size": 4096, "assets": [
                 dict(stage, asset="lookup0.h16g.aimodelc", functions=["lookup0"])]}
             manifest["decision_head"] = dict(stage, asset="head.h16g.aimodelc", functions=["readout"])
+            (prepared / "vision.h16g.aimodelc").mkdir()
+            (source / "vision.aimodel").mkdir()
+            (source / "vision.aimodel" / "main.mlirb").write_bytes(b"graph")
+            manifest["vision_asset"] = "vision.h16g.aimodelc"
+            manifest["vision_source_hash"] = stage["source_hash"]
+            manifest["vision_functions"] = ["p1024_01234567"]
             (prepared / "model.json").write_text(json.dumps(manifest))
             assemble(prepared, source, root / "out")
             out = json.loads((root / "out" / "model.json").read_text())
             self.assertEqual(out["embedding_lookup"]["assets"][0]["asset"], "lookup0.aimodel")
             self.assertEqual(out["decision_head"]["asset"], "head.aimodel")
+            self.assertEqual(out["vision_asset"], "vision.aimodel")
             self.assertTrue((root / "out" / "head.aimodel" / "main.mlirb").is_file())
+            self.assertTrue((root / "out" / "vision.aimodel" / "main.mlirb").is_file())
 
     def test_rejects_changed_graph(self):
         with tempfile.TemporaryDirectory() as tmp:
