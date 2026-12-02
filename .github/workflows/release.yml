@@ -37,8 +37,11 @@ jobs:
           echo "::error::The release requires Xcode with the macOS CoreAI SDK."
           exit 1
 
+      # Video decoding takes minutes in the virtualized runners; it runs apart from timing-sensitive tests.
       - name: Test
-        run: swift test
+        run: swift test --skip 'ClipstralVideoTests|ClipstralServiceTests'
+      - name: Test video decoding
+        run: swift test --filter 'ClipstralVideoTests|ClipstralServiceTests'
 
       - name: Release workflow contract
         run: ruby Tests/Integration/release-workflow-contract.rb
