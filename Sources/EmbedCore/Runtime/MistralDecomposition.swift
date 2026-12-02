@@ -611,11 +611,58 @@ enum MistralDecomposition {
 
 /// Texts (each through its first EOS) packed into one whole-tower embed_S call. Each text gets its own causal
 /// block of the bias and its own rotary angles from position 0, as when it runs alone.
+/// The inputs and output of one embed_S call. Reused from call to call: Core ML maps a buffer for the Neural Engine on
+/// its first use, which cost 0.05-1.7 s per call when every call allocated new ones (MistralHardwareTests, M4).
+final class MistralPackedBuffers: @unchecked Sendable {
+    let length: Int
+    let embeddings, normalized, bias, cosine, sine, pool, pooled: MLMultiArray
+
+    init(length: Int) throws(RuntimeError) {
+        let slots = MistralContract.slots(forLength: length), width = MistralContract.hidden
+        let half = MistralRotary.frequencies
+        self.length = length
+        embeddings = try PPLXTensor.half([1, length, width])
+        normalized = try PPLXTensor.half([1, length, width])
+        bias = try PPLXTensor.half([1, 1, length, length])
+        cosine = try PPLXTensor.half([length, half])
+        sine = try PPLXTensor.half([length, half])
+        pool = try PPLXTensor.half([slots, length])
+        pooled = try PPLXTensor.contiguous([slots, width], dtype: .float32)
+    }
+
+    /// Every input zero (the bias is rewritten whole by each call).
+    func clear() {
+        for array in [embeddings, normalized, cosine, sine, pool] {
+            array.withUnsafeMutableBytes { raw, _ in _ = raw.initializeMemory(as: UInt8.self, repeating: 0) }
+        }
+    }
+}
+
+/// Idle buffers by length, at most `maxIdle` of each; a call takes one (or makes one) and gives it back.
+final class MistralPackedPool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var idle: [Int: [MistralPackedBuffers]] = [:]
+    let maxIdle: Int
+
+    init(maxIdle: Int = 2) { self.maxIdle = maxIdle }
+
+    func take(length: Int) throws(RuntimeError) -> MistralPackedBuffers {
+        if let buffers = lock.withLock({ idle[length]?.popLast() }) { return buffers }
+        return try MistralPackedBuffers(length: length)
+    }
+
+    func give(_ buffers: MistralPackedBuffers) {
+        lock.withLock {
+            if idle[buffers.length, default: []].count < maxIdle { idle[buffers.length, default: []].append(buffers) }
+        }
+    }
+}
+
 enum MistralPacked {
     static let masked: Float16 = -30_000
 
     static func embed(_ sequences: [ArraySlice<Int32>], length: Int, runner: any PPLXPredicting, assets: MistralAssets,
-                      rotary: MistralRotary) async throws -> [[Float]]
+                      rotary: MistralRotary, buffers reuse: MistralPackedPool? = nil) async throws -> [[Float]]
     {
         let slots = MistralContract.slots(forLength: length)
         let width = MistralContract.hidden
@@ -625,12 +672,11 @@ enum MistralPacked {
               sequences.reduce(0, { $0 + $1.count }) <= length, rotary.cosine.count >= length * half
         else { throw RuntimeError.model("mistral packing needs 1...\(slots) texts ending in </s> within \(length) rows") }
         try Task.checkCancellation()
-        let embeddings = try PPLXTensor.half([1, length, width], zero: true)
-        let normalized = try PPLXTensor.half([1, length, width], zero: true)
-        let bias = try PPLXTensor.half([1, 1, length, length])
-        let cosine = try PPLXTensor.half([length, half], zero: true)
-        let sine = try PPLXTensor.half([length, half], zero: true)
-        let pool = try PPLXTensor.half([slots, length], zero: true)
+        let buffers = try reuse?.take(length: length) ?? MistralPackedBuffers(length: length)
+        buffers.clear()
+        defer { reuse?.give(buffers) }
+        let embeddings = buffers.embeddings, normalized = buffers.normalized, bias = buffers.bias
+        let cosine = buffers.cosine, sine = buffers.sine, pool = buffers.pool
         var ranges: [Range<Int>] = []
         var used = 0
         let capacity = sequences.map(\.count).max()! * width
@@ -671,7 +717,7 @@ enum MistralPacked {
         let selection = PPLXHostMath.halfPointer(pool)
         for (slot, range) in ranges.enumerated() { selection[slot * length + range.upperBound - 1] = 1 }
 
-        let pooled = try PPLXTensor.contiguous([slots, width], dtype: .float32)
+        let pooled = buffers.pooled
         let output = try await runner.predict("embed_\(length)", inputs: [
             "inputs_embeds": embeddings, "h0": normalized, "bias": bias, "cos": cosine, "sin": sine, "pool": pool,
         ], outputs: ["pooled": pooled])

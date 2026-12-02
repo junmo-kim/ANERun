@@ -13,6 +13,8 @@ final class MistralTextRuntime: EmbeddingRuntime {
     /// Loaded window functions in key blocks; empty when the tiled path is not served.
     let windowSizes: [Int]
     private let longWorkspace = AsyncSemaphore(1)
+    /// Packed-call buffers, kept for reuse (the runner serializes predictions, so few are in use at once).
+    private let packedBuffers = MistralPackedPool()
     let pooledVision: (any PooledVisionEncoder)?
 
     init(runner: any PPLXPredicting, assets: MistralAssets, packedLengths: [Int], windowSizes: [Int], maxTokens: Int,
@@ -33,7 +35,34 @@ final class MistralTextRuntime: EmbeddingRuntime {
                            backend: "coreml-ane", functions: functions, notServed: notServed, selfTestSkipped: skipped)
     }
 
-    func warm() async throws { try await pooledVision?.warm() }
+    /// The vision functions once, then every served packed function until its calls stop getting faster, largest first.
+    /// The Neural Engine keeps only some recently used functions ready: on an M4 a call of a function that is not
+    /// ready took 0.05–1.5 s more than a warm call (up to 4 s for a video), and the load-time self-test, whose last
+    /// functions are the tiled path and the vision tower, leaves the packed text functions in that state. Text goes
+    /// last so that the first text requests run at the warm latency; embed_64 (queries) is the most recent.
+    func warm() async throws {
+        try await pooledVision?.warm()
+        for length in (planner?.lengths ?? []).reversed() {
+            try await Self.settle { _ = try await self.embedPacked([Self.warmSequence(length: length)], length: length) }
+        }
+    }
+
+    /// Repeats `body` until a call is no longer clearly faster than the one before (at most `maxCalls`).
+    static func settle(maxCalls: Int = 6, _ body: () async throws -> Void) async throws {
+        var previous = Duration.zero
+        for call in 0..<maxCalls {
+            let start = ContinuousClock.now
+            try await body()
+            let elapsed = ContinuousClock.now - start
+            if call > 0, elapsed * 100 > previous * 85 { return }
+            previous = elapsed
+        }
+    }
+
+    /// One text that fills `length` rows, so the call touches every row of its inputs.
+    static func warmSequence(length: Int) -> [Int32] {
+        [MistralContract.bos] + (1..<(length - 1)).map { Int32(1000 + $0 % 1000) } + [MistralContract.eos]
+    }
 
     func embed(images: [PreparedImage]) async throws -> [[Float]] {
         throw RuntimeError.unsupported("mistral-multimodal-embed embeds images with its own vision tower")
@@ -62,7 +91,7 @@ final class MistralTextRuntime: EmbeddingRuntime {
                 try Task.checkCancellation()
                 let items = call.segments.map { short[$0.item] }
                 let results = try await MistralPacked.embed(items.map { prefixes[$0] }, length: call.length, runner: runner,
-                                                            assets: assets, rotary: rotary)
+                                                            assets: assets, rotary: rotary, buffers: packedBuffers)
                 for (item, vector) in zip(items, results) { vectors[item] = vector }
             }
         }
@@ -85,7 +114,8 @@ final class MistralTextRuntime: EmbeddingRuntime {
 
     /// One packed call of the given bucket (measurement and self-test).
     func embedPacked(_ sequences: [[Int32]], length: Int) async throws -> [[Float]] {
-        try await MistralPacked.embed(sequences.map { $0[...] }, length: length, runner: runner, assets: assets, rotary: rotary)
+        try await MistralPacked.embed(sequences.map { $0[...] }, length: length, runner: runner, assets: assets, rotary: rotary,
+                                      buffers: packedBuffers)
     }
 }
 

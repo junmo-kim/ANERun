@@ -42,6 +42,12 @@ struct MistralHardwareTests {
         }
         #expect(suite.failed.isEmpty)
         #expect(service.maxTokens == cap)
+        if MistralHardwareData.warm {
+            // What serve and models warm do after the load.
+            let warmStart = ContinuousClock.now
+            try await service.runtime.warm()
+            record(String(format: "MISTRAL WARM %.3fs", PPLXLayerTiming.seconds(warmStart.duration(to: .now))))
+        }
         let cases = try JSONDecoder().decode([Reference].self, from: Data(contentsOf: reference))
         let selectedIDs = MistralHardwareData.cases
         let packedLimit = runtime.info.bucketLengths.filter(MistralContract.packedLengths.contains).max() ?? 0
@@ -121,6 +127,9 @@ private enum MistralHardwareData {
     static var forceTiled: Bool { ProcessInfo.processInfo.environment["ANERUN_MISTRAL_FORCE_TILED"] == "1" }
 
     static var repeats: Int { Int(ProcessInfo.processInfo.environment["ANERUN_MISTRAL_REPEATS"] ?? "") ?? 2 }
+
+    /// Run the runtime's warm-up after the load (ANERUN_MISTRAL_WARM=0 measures the first calls without it).
+    static var warm: Bool { ProcessInfo.processInfo.environment["ANERUN_MISTRAL_WARM"] != "0" }
 
     static var cases: Set<String> {
         Set((ProcessInfo.processInfo.environment["ANERUN_MISTRAL_CASES"] ?? "").split(separator: ",").map(String.init))
