@@ -16,6 +16,7 @@ These scripts build and verify Core ML packages for EmbeddingGemma 2, pplx-embed
 | `verify_hf.py` | Anchors to Hugging Face: `eg2.Reference` against `transformers` / `sentence-transformers` fp32 (`anchor`), and the image path on CPU + ANE against `transformers` fp32 for all three image budgets (`images`). |
 | `corpus.py`, `images.py` | Build the evaluation corpus (`corpus.json`, 12 documents) and image folder (13 images) from the fetched files. |
 | `selftest_negative.py` | Optional negative control: rebuilds `winp2048_b512`, `winl4096_b512` and `winl8192_b512` with the usual `repeat_interleave` attention and runs their self-tests on the CPU and on the ANE (results below). Since the long functions' global layers moved to `eg2.blocked_attention`, only `winp2048_b512` still injects the fault into the global layers. |
+| `clipstral_vision.py` | Mistral Multimodal Embed (Clipstral) image and video towers: conversion with fp16 guards, compile, self-test data and runner, manifest section, fp32 references (publisher model, OpenCV video reader). See [below](#mistral-multimodal-embed-clipstral-image-and-video-towers). |
 
 `scripts/accuracy/` at the repository root is the other half: it measures a running `anerun serve` (the Swift runtime, over HTTP) against the same fp32 reference on the same public data. The EG2 verification modes here use the Python host contract. The pplx verifier uses the Swift server.
 
@@ -126,6 +127,106 @@ The model specifies 1,024 unnormalized base coordinates, mean pooling and a 32K 
 The hard quantizer rounds `127 * tanh(mean)` to the nearest integer (ties to even).
 The reference checks the Swift
 token counts and requires a cosine of at least 0.995 for every embedding.
+
+## Mistral Multimodal Embed (Clipstral): image and video towers
+
+`clipstral_vision.py` converts the vision tower and the temporal encoder of
+[mistralai/Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) (revision
+`4d0e936674cff0439f1727058fcf98fc15066090`, Apache-2.0) into `ClipstralVision.mlpackage`. The environment also needs
+`opencv-python-headless` (the publisher's resize and video reader, for the references only).
+
+```bash
+HF=<snapshot of the pinned revision>; W=<work dir>; D=<dist dir>
+.venv/bin/python -I clipstral_vision.py convert "$HF" "$W"          # image_{256,512,768,1024}, frames16, temporal
+.venv/bin/python -I clipstral_vision.py compile "$W" "$D"           # mlpackage + mlmodelc
+.venv/bin/python -I clipstral_vision.py selftest "$HF" "$D"         # vision-selftest.json/.bin (publisher fp32)
+.venv/bin/python -I clipstral_vision.py selftest-run "$D"           # CPU + Neural Engine, exit 1 on failure
+.venv/bin/python -I clipstral_vision.py manifest "$D"               # vision-manifest.json (merged by the text build)
+.venv/bin/python -I clipstral_vision.py reference "$HF" cases.json <images and .mp4 files>
+```
+
+| function | inputs (fp16) | output |
+|---|---|---|
+| `image_N`, N = 256, 512, 768, 1024 patches | `patches [1,N,588]`, `rope_cos`/`rope_sin [N,128]`, `key_bias [1,1,1,N]`, `pool_bias [1,N/4,1]` | `embedding [1,1024]` fp32 |
+| `frames16` | `patches [16,256,588]`, `rope_cos`/`rope_sin [256,128]`, `key_bias [1,1,1,256]` | `tokens [16,64,1024]` fp16 |
+| `temporal` | `tokens [1,1024,1024]`, `rope_cos`/`rope_sin [1024,128]`, `key_bias [1,1,1,1024]`, `pool_bias [1,1024,1]` | `embedding [1,1024]` fp32 |
+
+The module docstring is the host contract (Swift: `ClipstralVision.swift`). Patches are ordered by 2 x 2 merge
+group, so the patch merger is a reshape and one matmul. The interleaved 2D RoPE becomes rotate-half by permuting
+the q/k rows of each head. Padding is masked by the `key_bias` and `pool_bias` inputs (0 or -10000); RoPE tables
+are inputs too, computed by the host for the image's own grid, so one function serves every aspect ratio with
+at most N patches. A 448 px keep_ratio image always has 32 patches on its long side and 64 to 1,024 in total; a
+224 px video frame has at most 256.
+
+Preprocessing (`ClipstralImagePrep.swift`, `AreaResize.swift`) reproduces the publisher's default transform:
+keep_ratio at 448 with sides rounded up to multiples of 28, `cv2.resize(INTER_AREA)` on the float32 [0, 1]
+image, CLIP mean and std. The Swift resize is a port of OpenCV's three INTER_AREA paths (integer-scale block mean,
+fractional area weights, and the linear kernel with area coefficients whenever an axis is upscaled), including the
+multiply-adds that the arm64 build of opencv-python 5.1.0 fuses; `scripts/golden/make_clipstral_image_golden.py`
+records the publisher's transform on 14 fixtures at 448 and 224 px (copy, block, area, upscale and mixed paths),
+and the Swift output is bit-identical on all 28 cases (maximum pixel difference 0). Images are decoded like PIL
+(the repository's JPEG decoder) with the EXIF orientation applied; the publisher's example opens images with PIL
+without `exif_transpose`, so only images with an orientation tag differ.
+
+Videos (`ClipstralVideo.swift`) follow the model card's reader: 16 frames at `np.linspace(0, n - 1, 16).round()`
+over the container's frame count, each through the 224 px transform. AVFoundation decodes instead of OpenCV's
+FFmpeg backend: the frame count is the track's sample count and AVAssetReader decodes in presentation order (the
+same frame indices as OpenCV's seek on every test clip). The colour conversion matters: VideoToolbox's own RGB
+output interpolates chroma and treats untagged streams as BT.709, which put frames 1-5 levels (mean) away from
+OpenCV's. The reader therefore takes the decoder's 4:2:0 planes and converts them the way OpenCV's frames come out:
+BT.601 unless the stream is tagged BT.709 (or BT.2020), video range unless tagged full, each chroma sample for its
+2 x 2 pixels, 8-bit fixed point. The frames are then within one level of OpenCV's (mean 0.15-0.3, max 1; one
+synthetic clip max 3). OpenCV 5.1's bundled swscale (libswscale 10.1) does not use the classic table converter,
+so the last level is not reproduced.
+
+### Accuracy and latency (M5 Ultra, macOS 27.0.1, Swift runtime, CPU + Neural Engine)
+
+`Tests/ModelTests/ClipstralVisionHardwareTests.swift` runs the Swift pipeline (decode, preprocessing, package)
+against `reference` vectors (publisher fp32 on the CPU, OpenCV video reader) for the 13 evaluation images, the
+publisher's `image_00`/`image_01`, 7 fixtures of extreme shapes and 7 clips (the publisher's `video_02`, `_04`,
+`_11` and four ffmpeg lavfi clips, one of 10 frames):
+
+| inputs | cosine to fp32 |
+|---|---|
+| 20 images (448 px, 64-1,024 patches, aspect 1:16 to 16:1) | min 0.999910, median 0.99999 |
+| 2 single-colour images (`syn_tiny`, `tiny_1x1`) | 0.98668, 0.99916 (publisher bf16: 0.941, 0.989) |
+| 7 videos, same decoded frames as the reference | min 0.999933 |
+| 7 videos end to end (OpenCV frames in the reference) | min 0.99730, median 0.99936 |
+
+A single-colour image is ill-conditioned: its tokens differ only by RoPE, and the tower amplifies any rounding
+from layer 8 on (torch fp16 0.9971, the publisher's own bf16 0.941). Video vectors move with one-level pixel
+differences even in fp32 (`video_11`: fp32 on our frames vs fp32 on OpenCV's frames 0.99725), so end to end the
+decode difference dominates the model error.
+
+| function | median latency |
+|---|---|
+| `image_256` (448 x 112) | 28.9 ms |
+| `image_512` (448 x 224) | 59.1 ms |
+| `image_768` (448 x 336) | 95.2 ms |
+| `image_1024` (448 x 448) | 138.4 ms |
+| video, 16 frames 224 x 224 (`frames16` + `temporal`) | 443 ms |
+
+The smaller image functions pay for themselves: a 16:9 or 4:3 photo (576 or 768 patches) runs in `image_768` in
+69 % of the `image_1024` time, a 2:1 image in 43 %. Preprocessing is 1-30 ms per image (decode included) and
+decoding plus preprocessing 16 frames 28-213 ms per clip (AVAssetReader decodes the whole track up to the last
+selected frame).
+
+### fp16 guards
+
+The plain conversion reached cosine 0.9996 (images) and 0.9985 (videos) against fp32 on the Neural Engine. The
+largest loss was not range but flushed products: the Neural Engine flushes fp16 products below 6.1e-5 to zero,
+which a matmul of small weights and small activations hits often, and the vision tower amplifies the error at the
+layers that create its massive activations (layer 17's MLP output reaches 3.3e3 and layer 23's 1.4e4 in fp32).
+The guarded graph:
+
+- multiplies every projection weight by a power of two `s` (up to 256, `s` x the fp32 output maximum over the
+  calibration images <= 16384, table `OUT_MAX`) and the result by `1/s`;
+- scales q by 64 for the scores and the attention weights by 64 for the value matmul;
+- computes RMSNorm on the row divided by max|x|/16 with the squared length as a matmul;
+- writes SiLU with nonpositive exponents only (Core ML's `silu` was the second largest error).
+
+With the guards the images are at cosine >= 0.9999 (median 0.99999) and the videos on the same frames >= 0.9999 (below), for about 15 % more time
+(`image_1024` 121 -> 139 ms on an M5 Ultra).
 
 ## Building the EmbeddingGemma 2 package
 

@@ -18,6 +18,8 @@ huggingface-hub==2.4.0
 # evaluation images bundled with these packages (fetch.py data)
 scikit-learn==1.9.1
 networkx==3.7
+# Clipstral: the publisher's cv2 INTER_AREA resize and video reader (references and pixel golden data only)
+opencv-python-headless==5.1.0.95
 #
 # everything else, pinned to the environment that built the published package
 annotated-doc==0.0.6
