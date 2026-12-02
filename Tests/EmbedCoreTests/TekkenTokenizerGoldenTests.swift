@@ -17,7 +17,19 @@ struct TekkenTokenizerGoldenTests {
     private static let model = Result { try Fixtures.data("Clipstral/tokenizer.json.xz") }
     private static let loaded = Result { try ByteLevelBPETokenizer(data: model.get(), flavor: .tekken) }
 
-    @Test func matchesAllGoldenIDsAndSplitBoundaries() throws {
+    /// The comparison takes about 100 s on a 3-core CI runner. It runs on its own thread so it does not hold a
+    /// cooperative-pool thread that timing-sensitive tests in other suites need.
+    @Test func matchesAllGoldenIDsAndSplitBoundaries() async throws {
+        let (lineCount, idCount, idMismatches, splitMismatches) = try await withCheckedThrowingContinuation { done in
+            Thread.detachNewThread { done.resume(with: Result { try Self.compareGolden() }) }
+        }
+        #expect(lineCount == 13_779)
+        #expect(idCount == 1_028_812)
+        #expect(idMismatches.isEmpty, "\(idMismatches.count) ID mismatches: \(idMismatches.prefix(10))")
+        #expect(splitMismatches.isEmpty, "\(splitMismatches.count) split mismatches: \(splitMismatches.prefix(10))")
+    }
+
+    private static func compareGolden() throws -> (Int, Int, [String], [String]) {
         let tokenizer = try Self.loaded.get()
         let lines = try Fixtures.data("Clipstral/golden.jsonl.xz").split(separator: UInt8(ascii: "\n"))
         let decoder = JSONDecoder()
@@ -50,10 +62,7 @@ struct TekkenTokenizerGoldenTests {
             }
             idCount += record.ids.count
         }
-        #expect(lines.count == 13_779)
-        #expect(idCount == 1_028_812)
-        #expect(idMismatches.isEmpty, "\(idMismatches.count) ID mismatches: \(idMismatches.prefix(10))")
-        #expect(splitMismatches.isEmpty, "\(splitMismatches.count) split mismatches: \(splitMismatches.prefix(10))")
+        return (lines.count, idCount, idMismatches, splitMismatches)
     }
 
     @Test func templateKeepsBOSAndEOSAndClipsTheBody() throws {
