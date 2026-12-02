@@ -28,18 +28,34 @@ For `6bbbfc2a`, starting with the 9.75 GB source package already on disk, compil
 
 In a separate run of the same image with `6bbbfc2a`, the highest sampled server RSS during inference was 49.3 MiB. With the model loaded and idle, the system-wide ANE driver reported 8.85 GiB. Five seconds after idle unload it reported 3.11 MiB. Use a positive `--idle-timeout` to release the model between bursts. The next request then pays the load cost again.
 
-## GLiDE-2B on Apple M4
+## GLiDE on Apple M4 and M5 Ultra
 
-Measured on a 16 GiB M4 Mac mini (h16g), macOS 27.0.1, with a local release build of 0.3.3. The reference is the pinned original checkpoint run through the publisher's code in FP32 on the CPU. The test set has 44 short inputs (22 English and 22 Korean; choice and yes/no questions) and 8 inputs of 622–3,105 tokens that cross several 128-token chunks. Each value below is the largest absolute candidate-probability difference for an input.
+The reference for each size is its pinned original checkpoint run through the publisher's code in FP32 on the CPU. The test set has 44 short inputs (22 English and 22 Korean; choice and yes/no questions, 69–142 tokens) and 8 inputs of 622–3,105 tokens that cross several 128-token chunks. Each difference below is the largest absolute candidate-probability difference for an input; latency is the warm HTTP median. The M4 is a 16 GiB Mac mini (h16g) and the M5 Ultra a Mac Studio (h17d), both on macOS 27.0.1.
 
-| Inputs | Answers matching | Median | 90th percentile | Largest | Warm HTTP latency (median) |
-|---|---:|---:|---:|---:|---:|
-| 44 short (69–142 tokens) | 44/44 | 0.00040 | 0.0017 | 0.0036 | 143 ms |
-| 8 long (622–3,105 tokens) | 8/8 | 0.00067 | 0.0024 | 0.0024 | 1.71 s |
+| Model | Mac | Inputs | Answers matching | Median | 90th percentile | Largest | Latency |
+|---|---|---|---:|---:|---:|---:|---:|
+| GLiDE-0.8B | M4 | 44 short | 44/44 | 0.00055 | 0.0023 | 0.0053 | 119 ms |
+| GLiDE-0.8B | M4 | 8 long | 8/8 | 0.0010 | 0.0030 | 0.0030 | 1.41 s |
+| GLiDE-0.8B | M5 Ultra | 44 short | 44/44 | 0.00055 | 0.0023 | 0.0053 | 99 ms |
+| GLiDE-0.8B | M5 Ultra | 8 long | 8/8 | 0.0010 | 0.0030 | 0.0030 | 1.13 s |
+| GLiDE-2B | M4 | 44 short | 44/44 | 0.00040 | 0.0017 | 0.0036 | 143 ms |
+| GLiDE-2B | M4 | 8 long | 8/8 | 0.00067 | 0.0024 | 0.0024 | 1.71 s |
+| GLiDE-9B | M5 Ultra | 44 short | 44/44 | 0.00034 | 0.0013 | 0.0024 | 521 ms |
+| GLiDE-9B | M5 Ultra | 8 long | 8/8 | 0.00031 | 0.00095 | 0.00099 | 6.3 s |
+
+GLiDE-0.8B gave the same differences on both Macs. It is 17 % faster than GLiDE-2B on the M4. Both run 24 layers through the same number of Neural Engine calls. With the 1.51 GB source already on disk, `anerun models install --model glide-0.8b --from DIR` took 331 s on the M4.
+
+### GLiDE-2B
 
 With the 3.77 GB source already on disk, `anerun models install --model glide-2b --from DIR` compiled, verified and prepared the package in 337 s. The first request to a new server after installation took 2.47 s. With the model loaded, the server's RSS was 70 MB and system-wide wired memory was 3.2 GB higher than after the server stopped.
 
 The FP16 graph of 0.3.2 and earlier differed from the same reference by up to 0.022 on the short inputs and 0.023 on the long ones (Mac Studio, all tiers). Three Neural Engine behaviours caused most of it. Products below the FP16 normal range are flushed to zero, so matrix operands are now scaled by powers of two. The block solve of the recurrent layers formed powers of the decay matrix in the thousands before they cancelled, so it now uses Schur complements whose intermediates stay bounded. The softplus behind the decay rate lowered to an FP16 `log(1 + u)` that returns zero for slow heads, so the rate is now computed from a shifted exponent and a series.
+
+### GLiDE-9B
+
+The package of 0.3.3 and earlier differed from the same reference by up to 0.019 on the short inputs and 0.0065 on the long ones. 0.3.4 applies the GLiDE-2B changes to GLiDE-9B, with a smaller input scale for the MLP down projections because their outputs reach about 110.
+
+The first attempt did not install on the M5 Ultra. When a model's weights are large, `aned` hands the final on-device compilation to `ANELargeModelCompilerService`, and that service aborted on the guarded graph with `Invalid TD exists`. The h17d DMA validator rejects the cache hint the compiler had assigned to a source read with a stride of 63 bytes or less: the per-head decay factors, sliced to one value per tile and broadcast into the recurrent memory. launchd then delays the next start of the crashed service by about 20 minutes, and `aned` falls back to the resident `ANECompilerService`, which compiled the stages but kept their memory until it stopped responding near 10 GiB. The decay factors are now computed on the whole tile and widened to the value width before they scale the memory, which leaves the arithmetic unchanged. All 96 assets compiled on the device without an error, and the first request to a new server took 269 s instead of 67 minutes.
 
 ## pplx-embed-v1-0.6b on Apple M4
 

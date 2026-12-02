@@ -9,12 +9,20 @@ enum DecisionDownload {
         .decision(.valen4B): ["h16g": ModelSource(
             repository: "junmo-k/valen-4b-ane", revision: "70c656b1824e1940bb1d530e8c0ee664512b10b5",
             manifestSHA256: "d54187559829df64b509b96028f91464b56b196d29e2adf7864d2244ac328708")],
+        .decision(.glide08B): [
+            "h16g": ModelSource(
+                repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",
+                manifestSHA256: "09094383126314a1b59800f08940f0fc1ebe8c69a142f0b9b0812a578d73643d"),
+            "h17d": ModelSource(
+                repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",
+                manifestSHA256: "09094383126314a1b59800f08940f0fc1ebe8c69a142f0b9b0812a578d73643d"),
+        ],
         .decision(.glide2B): ["h16g": ModelSource(
             repository: "junmo-k/glide-2b-ane", revision: "d07a046483fd29705c020b1d60d618ddb2b625fd",
             manifestSHA256: "4545b3a57c4c108cb8b7e2c6234f66efc8a023833c09df4406bd6e85fe098eae")],
         .decision(.glide9B): ["h17d": ModelSource(
-            repository: "junmo-k/glide-9b-ane", revision: "6654b0d1789384f4a48ebded47d5e7cdb41ff457",
-            manifestSHA256: "2c26646f4fc32da82254d4a32b1db86392e8bcbcec8ac71e096daa9947a62a99")],
+            repository: "junmo-k/glide-9b-ane", revision: "0f53aae30f8234c9f89a043c9d334f482a69618f",
+            manifestSHA256: "b3683e662990b72ed4c269d2476131457e4d8c3bcd19cdfc69d566c23e3fc9cb")],
         .decision(.elephant1): ["h17d": ModelSource(
             repository: "junmo-k/elephant-1-ane", revision: "24addcc73080d278cbe1f9833eea58db4487da64",
             manifestSHA256: "298bd3b5411b87a3fee7d6d30384978667d8ca7b984fc4f0a44b5fbe82c90e1f")],

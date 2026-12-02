@@ -89,7 +89,7 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
     public static var catalog: String {
         """
         On macOS 27, valen-4b (recommended for corporate use) has a pinned download for M4 h16g.
-        glide-2b has a pinned download for h16g; elephant-1 and glide-9b for h17d. Use --from DIR for a matching local decision bundle.
+        glide-0.8b has pinned downloads for h16g and h17d, glide-2b for h16g, elephant-1 and glide-9b for h17d. Use --from DIR for a matching local decision bundle.
         embeddinggemma-2 downloads about 1 GB. First install took about 4–5 minutes on M4.
         pplx-embed-v1-0.6b downloads about 2.4 GB. The first local install at 2,048 tokens took about 1.5 minutes on M4.
         qwen3-embedding-0.6b returns normalized text embeddings (1024 dimensions by default, any width from 32 to 1024).

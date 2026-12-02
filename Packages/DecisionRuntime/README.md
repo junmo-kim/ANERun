@@ -1,10 +1,10 @@
 # DecisionRuntime
 
-A Swift library for macOS 27 on Apple silicon. It accepts a resolved local bundle URL. Valen-4B and Elephant-1 accept text with an optional image. GLiDE-2B, GLiDE-9B, K-Decision, KnowLine and Jeffan accept text. Each request preserves the order of questions and candidates. Pass JSON state as its serialized text, preserving the desired property order and whitespace.
+A Swift library for macOS 27 on Apple silicon. It accepts a resolved local bundle URL. Valen-4B and Elephant-1 accept text with an optional image. GLiDE-0.8B, GLiDE-2B, GLiDE-9B, K-Decision, KnowLine and Jeffan accept text. Each request preserves the order of questions and candidates. Pass JSON state as its serialized text, preserving the desired property order and whitespace.
 
 ## Prepare a bundle
 
-To export Valen-4B or GLiDE-2B/9B, use a local snapshot of the pinned Hugging Face model. The snapshot needs model data and tokenizer files. The exporter checks the snapshot against the published file digests in `Tools/checkpoints.json`. Run the following from this package directory on an Apple silicon Mac with Xcode 27 and Apple's Core AI Python conversion SDK. The exporters use PyTorch and safetensors. The optional text exporters and CPU comparisons also use Transformers.
+To export Valen-4B or GLiDE-0.8B/2B/9B, use a local snapshot of the pinned Hugging Face model. The snapshot needs model data and tokenizer files. The exporter checks the snapshot against the published file digests in `Tools/checkpoints.json`. Run the following from this package directory on an Apple silicon Mac with Xcode 27 and Apple's Core AI Python conversion SDK. The exporters use PyTorch and safetensors. The optional text exporters and CPU comparisons also use Transformers.
 
 ```sh
 python3.13 -m venv .venv
@@ -134,6 +134,12 @@ descriptor's field names and exact exported function names. Each asset record ha
 32 bytes in `main.hash`). Vision uses `vision_asset`, `vision_functions` and
 `vision_source_hash`. Auxiliary graphs include `residual_rounding[]`,
 `embedding_lookup.assets[]` and the model's single-asset records.
+
+For GLiDE, assemble the source root from an export and the bundle prepared from it. The packer checks each graph against the prepared manifest and includes GLiDE-9B's lookup banks, blend, head and statistics graphs.
+
+```sh
+python Tools/pack_portable.py "$BUNDLE" "$EXPORT" "$SOURCE_ROOT"
+```
 
 On the publisher, index a clean source root for each independently qualified architecture.
 
