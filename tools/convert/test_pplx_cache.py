@@ -25,7 +25,7 @@ class PPLXCacheTests(unittest.TestCase):
     def test_key_tracks_sources_topology_pin_and_dependencies(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)
-            for name in ("build.py", "pplx_build.py", "pplx.py", "manifest.py", "requirements.txt"):
+            for name in ("build.py", "pplx_build.py", "pplx.py", "clipstral.py", "manifest.py", "requirements.txt"):
                 (directory / name).write_text(name)
             with patch.object(build, "__file__", str(directory / "pplx_build.py")), patch.object(build, "version") as version:
                 version.return_value = "1"
@@ -52,7 +52,7 @@ class PPLXCacheTests(unittest.TestCase):
             compiler_path.write_text("compiler version A")
             args = SimpleNamespace(model=build.MODEL, work=work, out=out, hf_dir=directory / "snapshot", stages="merge", force=False)
 
-            def convert(_, spec, path, *, causal):
+            def convert(_, spec, path, *, causal, model):
                 self.assertFalse(causal)
                 self.assertEqual(spec, SPEC)
                 path.mkdir()
@@ -173,7 +173,7 @@ class PPLXCacheTests(unittest.TestCase):
                 args.stages = "compile,manifest"
                 build.run(args)
                 compiler.assert_called_once()
-                manifest.assert_called_once_with(out, SOURCE)
+                manifest.assert_called_once_with(out, SOURCE, model=args.model)
                 (target / "weights/weight.bin").write_bytes(b"")
                 args.stages = "manifest"
                 with self.assertRaisesRegex(SystemExit, "incomplete compiled PPLX package"):
@@ -222,7 +222,7 @@ class PPLXCacheTests(unittest.TestCase):
                 build.run(args)
                 assets.assert_called_once_with(args)
                 selftest.assert_called_once_with(args.hf_dir, out)
-                manifest.assert_called_once_with(out, source)
+                manifest.assert_called_once_with(out, source, model=args.model)
                 subprocess_run.assert_not_called()
 
     def test_compile_key_tracks_toolchain_metadata_and_host(self):

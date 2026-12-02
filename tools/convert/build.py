@@ -5,6 +5,8 @@
 
     python -I build.py --model pplx-embed-v1-0.6b --hf-dir <pinned pplx snapshot> --out <dist>
 
+    python -I build.py --model mistral-multimodal-embed --hf-dir <pinned Mistral-Multimodal-Embed-1B snapshot> --out <dist>
+
 fetch.py models downloads the requested model inputs at the pinned revisions (see sources.json and README.md).
 
 Stages (default: all, in order; each is idempotent and skips finished work unless --force):
@@ -194,7 +196,7 @@ def main():
     import pplx_build
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", choices=("embeddinggemma-2", pplx_build.MODEL, pplx_build.QWEN), default="embeddinggemma-2")
+    ap.add_argument("--model", choices=("embeddinggemma-2", pplx_build.MODEL, pplx_build.QWEN, pplx_build.MISTRAL), default="embeddinggemma-2")
     ap.add_argument("--hf-dir", required=True, help="pinned weights and configuration for the selected model (fetch.py models)")
     ap.add_argument("--vision-dir", help="deprecated compatibility argument; vision is built from --hf-dir")
     ap.add_argument("--out", required=True)
@@ -205,10 +207,11 @@ def main():
     stages = set(a.stages.split(","))
     if stages - set(pplx_build.STAGES):
         ap.error(f"expected stages from {', '.join(pplx_build.STAGES)}")
-    if a.model in (pplx_build.MODEL, pplx_build.QWEN):
+    if a.model in (pplx_build.MODEL, pplx_build.QWEN, pplx_build.MISTRAL):
         if a.vision_dir is not None:
             ap.error("--vision-dir only applies to embeddinggemma-2")
-        a.work = a.work or os.path.join(os.path.dirname(os.path.abspath(a.out)), "work-qwen" if a.model == pplx_build.QWEN else "work-pplx")
+        work = {pplx_build.QWEN: "work-qwen", pplx_build.MISTRAL: "work-mistral"}.get(a.model, "work-pplx")
+        a.work = a.work or os.path.join(os.path.dirname(os.path.abspath(a.out)), work)
         pplx_build.run(a)
         return
     if a.vision_dir is not None:

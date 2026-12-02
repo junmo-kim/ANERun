@@ -3,6 +3,7 @@
     python -I fetch.py models --dest DIR   DIR/embeddinggemma-2        google/embeddinggemma-2 snapshot (build, references)
     python -I fetch.py models --model pplx-embed-v1-0.6b --dest DIR   DIR/pplx-embed-v1-0.6b
     python -I fetch.py models --model qwen3-embedding-0.6b --dest DIR   DIR/Qwen3-Embedding-0.6B
+    python -I fetch.py models --model mistral-multimodal-embed --dest DIR   DIR/Mistral-Multimodal-Embed-1B
     python -I fetch.py data --dest DIR     DIR/<file>                   evaluation texts and images (corpus.py, images.py)
 
 `models` uses huggingface_hub at the pinned revisions (no token needed). `data` downloads raw files from GitHub at
@@ -21,7 +22,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 USER_AGENT = "ANERun-fetch/1 (https://github.com/junmo-kim/ANERun)"
-OPTIONAL_MODELS = {"pplx-embed-v1-0.6b": "pplx", "qwen3-embedding-0.6b": "qwen"}
+OPTIONAL_MODELS = {"pplx-embed-v1-0.6b": "pplx", "qwen3-embedding-0.6b": "qwen", "mistral-multimodal-embed": "mistral"}
 
 
 def sha256(path):

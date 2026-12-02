@@ -172,17 +172,19 @@ def check_pplx_spec(spec, expected, *, merged):
                 raise ValueError(f"{name} {direction}: expected {wanted}, got {got}")
 
 
-def write_pplx(out, source):
+def write_pplx(out, source, model=None):
     from pathlib import Path
     from tempfile import TemporaryDirectory
 
     import coremltools as ct
-    from pplx_build import MODEL, QWEN, TEXT_PACKAGE, function_specs, package_names
+    from pplx_build import MISTRAL, MODEL, QWEN, TEXT_PACKAGE, package_names, specs_for
 
     out = Path(out)
     causal = source["id"] == "Qwen/Qwen3-Embedding-0.6B"
-    functions = list(function_specs(causal=causal))
-    packages = package_names(causal=causal)
+    model = model or (QWEN if causal else MODEL)
+    mistral = model == MISTRAL
+    functions = specs_for(model)
+    packages = package_names(model=model)
     files = []
     for name in packages:
         package = out / f"{name}.mlpackage"
@@ -195,20 +197,24 @@ def write_pplx(out, source):
             raise ValueError(f"{package} has no Core ML payload")
         for directory in (package, out / f"{name}.mlmodelc"):
             files.extend(p for p in directory.rglob("*") if p.is_file() and not p.name.startswith("."))
-    assets = (
-        "tokenizer.json", "tokenizer_config.json", "config.json", "embeddings.f32", "final_norm.f32",
-        "selftest.json", "selftest.bin", "LICENSE", "NOTICE",
-    )
+    if mistral:
+        import clipstral as c
+        sizes = (("embeddings.bf16", c.VOCAB * c.HIDDEN * 2), ("final_norm.f32", c.HIDDEN * 4),
+                 ("input_norms.f32", c.LAYERS * c.HIDDEN * 4), ("projection.f32", c.PROJECTION * c.HIDDEN * 4))
+    else:
+        sizes = (("embeddings.f32", (151669 if causal else 151936) * 4096), ("final_norm.f32", 4096))
+    assets = ("tokenizer.json", "tokenizer_config.json", "config.json", "selftest.json", "selftest.bin", "LICENSE",
+              "NOTICE") + tuple(name for name, _ in sizes)
     files.extend(out / name for name in assets)
-    for name, expected in (("embeddings.f32", (151669 if causal else 151936) * 4096), ("final_norm.f32", 4096)):
+    for name, expected in sizes:
         if (out / name).stat().st_size != expected:
             raise ValueError(f"{name} must be {expected} bytes")
-    for name in ("tokenizer.json", "tokenizer_config.json", "config.json"):
+    for name in ("tokenizer.json", "tokenizer_config.json", "config.json") + (("LICENSE",) if mistral else ()):
         if sha256(out / name) != source["sha256"][name]:
             raise ValueError(f"{name} differs from the pinned source")
     m = {
         "contract_version": 1,
-        "model": QWEN if causal else MODEL,
+        "model": model,
         "revision": source["revision"],
         "created": datetime.date.today().isoformat(),
         "packages": packages,

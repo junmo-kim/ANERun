@@ -17,6 +17,8 @@ from fetch import check, load_sources, sha256
 
 MODEL = "pplx-embed-v1-0.6b"
 QWEN = "qwen3-embedding-0.6b"
+MISTRAL = "mistral-multimodal-embed"
+SOURCE_KEYS = {MODEL: "pplx", QWEN: "qwen", MISTRAL: "mistral"}
 TEXT_PACKAGE = "PPLXText"
 STAGES = ("convert", "merge", "compile", "assets", "selftest", "manifest")
 MERGE_KEY = ".pplx-merge-key"
@@ -77,8 +79,15 @@ def function_specs(*, causal=False):
         ], [tensor("o", query)], length=length)
 
 
-def package_names(*, causal=False):
-    specs = function_specs(causal=causal)
+def specs_for(model):
+    if model == MISTRAL:
+        import clipstral
+        return list(clipstral.function_specs())
+    return list(function_specs(causal=model == QWEN))
+
+
+def package_names(*, causal=False, model=None):
+    specs = specs_for(model) if model else function_specs(causal=causal)
     return list(dict.fromkeys(spec["package"] for spec in specs))
 
 
@@ -88,7 +97,8 @@ def trace_key(source, specs):
         "source": source,
         "functions": specs,
         "scripts": {name: hashlib.sha256((here / name).read_bytes()).hexdigest()
-                    for name in ("build.py", "pplx_build.py", "pplx.py", "manifest.py", "requirements.txt")},
+                    for name in ("build.py", "pplx_build.py", "pplx.py", "clipstral.py", "manifest.py",
+                                 "requirements.txt")},
         "dependencies": {name: version(name) for name in ("coremltools", "torch", "numpy", "safetensors", "protobuf")},
         "python": sys.version,
         "machine": platform.machine(),
@@ -137,7 +147,10 @@ def write_key(staging, path, key):
     pending.replace(path)
 
 
-def module(weights, spec, *, causal=False):
+def module(weights, spec, *, causal=False, model=None):
+    if model == MISTRAL:
+        import clipstral
+        return clipstral.module(weights, spec)
     import pplx
     role = spec["role"]
     if role == "packed":
@@ -155,7 +168,7 @@ def module(weights, spec, *, causal=False):
     return pplx.Post(weights.layers[layer], 1.0 if causal else pplx.alphas(len(weights.layers))[layer])
 
 
-def convert_one(weights, spec, path, *, causal=False):
+def convert_one(weights, spec, path, *, causal=False, model=None):
     import coremltools as ct
     import numpy as np
     import torch
@@ -164,7 +177,7 @@ def convert_one(weights, spec, path, *, causal=False):
     inputs = spec["inputs"]
     dtype = {"fp16": np.float16, "fp32": np.float32}
     with torch.no_grad():
-        traced = torch.jit.trace(module(weights, spec, causal=causal).eval(),
+        traced = torch.jit.trace(module(weights, spec, causal=causal, model=model).eval(),
                                  tuple(torch.zeros(t["shape"]) for t in inputs), check_trace=False)
     model = ct.convert(
         traced,
@@ -186,7 +199,10 @@ def replace_package(staged, target):
 
 def stage_convert(a, fn_dir, specs):
     import torch
-    from pplx import Weights
+    if a.model == MISTRAL:
+        from clipstral import Weights
+    else:
+        from pplx import Weights
 
     torch.set_num_threads(8)
     weights = None
@@ -197,13 +213,13 @@ def stage_convert(a, fn_dir, specs):
             continue
         print(f"[convert] starting {name}", flush=True)
         start = time.monotonic()
-        if spec["role"] == "attention":
+        if spec["role"] in ("attention", "window"):
             weights = None
         elif weights is None:
             weights = Weights(a.hf_dir)
         with tempfile.TemporaryDirectory(prefix="_tmp_", dir=fn_dir) as tmp:
             staged = Path(tmp) / path.name
-            convert_one(weights, spec, staged, causal=a.model == QWEN)
+            convert_one(weights, spec, staged, causal=a.model == QWEN, model=a.model)
             replace_package(staged, path)
         print(f"[convert] {name} {time.monotonic() - start:.1f}s", flush=True)
 
@@ -224,6 +240,8 @@ def stage_merge(a, fn_dir, specs, key):
 
     text = [s for s in specs if s["package"] == TEXT_PACKAGE]
     path = out / f"{TEXT_PACKAGE}.mlpackage"
+    if not text:
+        pending.discard(TEXT_PACKAGE)
     with tempfile.TemporaryDirectory(prefix="_tmp_", dir=out) as tmp:
         stage = Path(tmp)
         write_key(stage, out / MERGE_KEY, MERGE_INCOMPLETE)
@@ -263,7 +281,7 @@ def require_compiled(directory):
 def stage_compile(a, compiler, key):
     out = Path(a.out)
     reusable = not a.force and read_key(out / COMPILE_KEY) == key
-    names = package_names(causal=a.model == QWEN)
+    names = package_names(model=a.model)
     pending = [name for name in names if not reusable or not compiled_complete(out / f"{name}.mlmodelc")]
     if not pending:
         return
@@ -319,9 +337,54 @@ def stage_assets(a):
     print("[assets] wrote float32 table, final norm, tokenizer, config and license", flush=True)
 
 
+def stage_mistral_assets(a):
+    """Raw bf16 token table; the per-layer input norms, final norm and text projection in float32; tokenizer, LICENSE."""
+    import numpy as np
+    import torch
+    from safetensors import safe_open
+
+    import clipstral
+
+    src, out = Path(a.hf_dir), Path(a.out)
+    with tempfile.TemporaryDirectory(prefix="_tmp_", dir=out) as tmp:
+        stage = Path(tmp)
+        with safe_open(str(src / "model.safetensors"), framework="pt") as f:
+            for name, key, shape in (
+                ("embeddings.bf16", "embed_tokens.weight", (clipstral.VOCAB, clipstral.HIDDEN)),
+                ("final_norm.f32", "norm.weight", (clipstral.HIDDEN,)),
+                ("projection.f32", "text_projection.weight", (clipstral.PROJECTION, clipstral.HIDDEN)),
+            ):
+                t = f.get_tensor(clipstral.PREFIX + key)
+                if t.dtype != torch.bfloat16 or tuple(t.shape) != shape:
+                    raise ValueError(f"{key} has an unexpected dtype or shape; expected bf16 {shape}")
+                if name.endswith(".bf16"):
+                    t.contiguous().view(torch.int16).numpy().astype("<i2", copy=False).tofile(stage / name)
+                else:
+                    t.float().numpy().astype(np.dtype("<f4"), copy=False).tofile(stage / name)
+                del t
+            norms = [f.get_tensor(f"{clipstral.PREFIX}layers.{i}.input_layernorm.weight") for i in range(clipstral.LAYERS)]
+            if any(t.dtype != torch.bfloat16 or tuple(t.shape) != (clipstral.HIDDEN,) for t in norms):
+                raise ValueError("input_layernorm weights have an unexpected dtype or shape")
+            torch.stack(norms).float().numpy().astype(np.dtype("<f4"), copy=False).tofile(stage / "input_norms.f32")
+        for name in ("tokenizer.json", "tokenizer_config.json", "config.json", "LICENSE"):
+            shutil.copyfile(src / name, stage / name)
+        source = load_sources()["mistral"]
+        (stage / "NOTICE").write_text(
+            f"{source['id']} by Mistral AI (Apache-2.0; see LICENSE).\n"
+            f"Source: https://huggingface.co/{source['id']}/tree/{source['revision']}\n"
+            "ANERun converts the text tower into fp16 Core ML ML Programs: per-layer projection functions,\n"
+            "key-window attention functions and a packed short-text function. The bfloat16 token table and\n"
+            "the final RMSNorm and text projection weights (as float32), tokenizer and configuration are retained.\n",
+            encoding="utf-8",
+        )
+        for path in stage.iterdir():
+            path.replace(out / path.name)
+    print("[assets] wrote bf16 table, final norm, projection, tokenizer, config and license", flush=True)
+
+
 def run(a):
     causal = a.model == QWEN
-    source = check_source(a.hf_dir, "qwen" if causal else "pplx")
+    source = check_source(a.hf_dir, SOURCE_KEYS[a.model])
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     requested = set(a.stages.split(","))
@@ -331,7 +394,7 @@ def run(a):
         updates_assets = bool(requested & {"assets", "selftest"})
         needs_graphs = bool(requested & {"compile", "manifest"}) or (has_graphs and updates_assets)
         if needs_graphs or requested & {"convert", "merge"}:
-            specs = list(function_specs(causal=causal))
+            specs = specs_for(a.model)
             graph_key = trace_key(source, specs)
         if needs_graphs and "merge" not in requested:
             if merged == MERGE_INCOMPLETE:
@@ -353,7 +416,7 @@ def run(a):
             stage_compile(a, compiler, compile_key)
         elif "manifest" in requested:
             recorded_key = read_key(out / COMPILE_KEY)
-            compiled = [out / f"{name}.mlmodelc" for name in package_names(causal=causal)]
+            compiled = [out / f"{name}.mlmodelc" for name in package_names(model=a.model)]
             if recorded_key is not None or any(path.exists() for path in compiled):
                 _, compile_key = select_compiler(graph_key)
                 if recorded_key != compile_key:
@@ -361,13 +424,15 @@ def run(a):
                 for directory in compiled:
                     require_compiled(directory)
         if "assets" in requested:
-            stage_assets(a)
+            stage_mistral_assets(a) if a.model == MISTRAL else stage_assets(a)
         if "selftest" in requested:
-            if causal:
+            if a.model == MISTRAL:
+                from clipstral_reference import generate
+            elif causal:
                 from qwen_reference import generate
             else:
                 from selftest import generate_pplx as generate
             generate(a.hf_dir, out)
         if "manifest" in requested:
             from manifest import write_pplx
-            write_pplx(out, source)
+            write_pplx(out, source, model=a.model)

@@ -57,6 +57,26 @@
    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
   }
  },
+ "mistral": {
+  "id": "mistralai/Mistral-Multimodal-Embed-1B",
+  "revision": "4d0e936674cff0439f1727058fcf98fc15066090",
+  "license": "Apache-2.0",
+  "dir": "Mistral-Multimodal-Embed-1B",
+  "sha256": {
+   "model.safetensors": "e1ce98fbbe92b6110f5ce54a6e3dcc80d045f0b85409c63fae2358eb36e00641",
+   "config.json": "f8306d1cbdb96398bb60968cc9077f50b6b398c1a3d8c4812493248249b6fe65",
+   "configuration_mistral_contrastive.py": "1e66800303b96941504458cb4704c9e658d7d9439795ae58810c538206d4b5b5",
+   "modeling_mistral_contrastive.py": "477a0a9f98cb3f5eebc39dd7ff052d9599220680f6dc4750ee3ee107aa2e131c",
+   "image_processing_mistral_contrastive.py": "a0a3f9da6d57882ee85efdec879272e693d066b1a715d577bdfa0ada270e5098",
+   "image_transforms.py": "b1c0e9097bd99bc61200b321c97d3154fb962a88f34d7a4f5a7028ef0230fd45",
+   "preprocessor_config.json": "045023a7b8ed56ffe6d284223e0fcaf8920076e4d4157f588fb154d8d6c24ab4",
+   "tokenizer.json": "4cf03ba7a9f5527b5fb6f948b14d683a17a12e152ff9c7195aef3964b2e98471",
+   "tokenizer_config.json": "a55e663ce45dd79e88cf0360c67d6c37735851b3b77b9cb149ee22615e80a98a",
+   "special_tokens_map.json": "519458cfd4f17687d907ac4b50d8e2fc7aef5dd3b8e92ff340988b96539264af",
+   "LICENSE": "56c6305bcec42b766e93e39d38cdce24f61588719afee085d86c0fa741c20a61",
+   "README.md": "76a2a7b1c28e8d703bbf03e0c2e5d79532d7a7c0dd603373cdfa32215d531ee2"
+  }
+ },
  "files": [
   {"file": "omlx-README.md", "repo": "https://github.com/jundot/omlx", "commit": "8b7e7018cb6f824c55f666aab817db4613e86bd7", "path": "README.md", "license": "Apache-2.0", "sha256": "f69e5df49a5f2f864bd44aa649d79f714aa3b6aefc9ad42fa696eb6f80b5b0d4"},
   {"file": "omlx-README.ko.md", "repo": "https://github.com/jundot/omlx", "commit": "8b7e7018cb6f824c55f666aab817db4613e86bd7", "path": "README.ko.md", "license": "Apache-2.0", "sha256": "e3ec0845df0a3e586a0feb286c03f16e3faf84ad3c169bc4dd45d7545ab51e9c"},

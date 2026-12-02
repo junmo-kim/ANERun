@@ -1,6 +1,6 @@
 # Model conversion and verification
 
-These scripts build and verify Core ML packages for EmbeddingGemma 2, pplx-embed-v1-0.6b and Qwen3-Embedding-0.6B against pinned public sources. Published packages are available for [EmbeddingGemma 2](https://huggingface.co/junmo-k/embeddinggemma-2-ane), [PPLX](https://huggingface.co/junmo-k/pplx-embed-v1-0.6b-ane) and [Qwen](https://huggingface.co/junmo-k/qwen3-embedding-0.6b-ane). `anerun` does not need them; they exist so that the package can be rebuilt and audited.
+These scripts build and verify Core ML packages for EmbeddingGemma 2, pplx-embed-v1-0.6b, Qwen3-Embedding-0.6B and the Mistral-Multimodal-Embed-1B text tower against pinned public sources. Published packages are available for [EmbeddingGemma 2](https://huggingface.co/junmo-k/embeddinggemma-2-ane), [PPLX](https://huggingface.co/junmo-k/pplx-embed-v1-0.6b-ane) and [Qwen](https://huggingface.co/junmo-k/qwen3-embedding-0.6b-ane). `anerun` does not need them; they exist so that the package can be rebuilt and audited.
 
 | Script | What it does |
 |---|---|
@@ -45,6 +45,35 @@ HF="$W/models/Qwen3-Embedding-0.6B"
 ```
 
 The 64-row function packs short sequences with a separate causal mask and EOS selector per input. Longer inputs use the shared pre/post projection schedule with causal attention at 2,048, 8,192 or 32,768 keys. The host keeps the residual stream in float32 and pools the final EOS row. The HTTP verifier checks token IDs, vector norms, normalized prefixes, cosine to the independent CPU reference, and over-limit rejection. It prints one JSON record per result, including the raw API vector and elapsed time. Set `--cap 64` for a short smoke test.
+
+## Mistral-Multimodal-Embed-1B (text)
+
+From this directory, with the converter environment above:
+
+```sh
+W=../../.cache/mistral
+.venv/bin/python -I fetch.py models --model mistral-multimodal-embed --dest "$W/models"
+HF="$W/models/Mistral-Multimodal-Embed-1B"
+.venv/bin/python -I build.py --model mistral-multimodal-embed --hf-dir "$HF" --out "$W/dist"
+```
+
+`clipstral.py` defines the functions; `clipstral_reference.py` writes the self-test from the model's own modeling code (`trust_remote_code`) in FP32 on the CPU. The text tower is built as fixed-shape functions, so no function depends on the text length:
+
+- `pre{L}` projects 2,048 rows that the host has already normalized in FP32 (input RMSNorm × weight). Each head's q/k rows are reordered from interleaved RoPE pairs to `[even | odd]`, so the host rotates contiguous halves in FP32 with the source's float32 phases. A per-row norm scale rounded to FP16 inside the graph lowered a 4,000-token case to cosine 0.99984; with the host norm every tested length stays above 0.99999.
+- `attn_Q2048_K2048` and `attn_Q2048_K8192` attend one query tile to one or four consecutive 2,048-key blocks. Key and query positions are inputs, so the same graph serves the causal diagonal block, earlier blocks and padding. Each call returns the output normalized inside the window with the row peak and mass; the host merges windows with the log-sum-exp rule in FP32.
+- `post{L}` returns the o-projection and the MLP delta; the host keeps the residual in FP32.
+- `embed_64` runs the whole tower over up to eight packed texts of at most 64 tokens with a block-diagonal causal bias and returns the raw residual at each EOS row.
+
+The host applies the final RMSNorm, the 1,792 → 1,024 text projection and L2 normalization in FP32, and pools at the first EOS as the model does. Projections scale both operands by powers of two (q/k/v and o 32 × 2, gate/up 32 × 4, down 16 × 4), SiLU uses nonpositive exponents and attention weights are multiplied by 64 before `@ V`, as in the Core AI proof of concept.
+
+To compare against FP32 at chosen lengths, write a JSON list of `{"id", "ids"}` cases (ids including `<s>` and `</s>`), add the reference vectors and run the hardware suite:
+
+```sh
+.venv/bin/python -I clipstral_reference.py --hf-dir "$HF" --ids cases.json --vectors reference.json
+ANEEMBED_TEST_MODEL_DIR="$W/dist" ANERUN_MISTRAL_REFERENCE=reference.json swift test -c release --filter MistralHardwareTests
+```
+
+Cases without `embedding` are timed only. `ANERUN_MISTRAL_CASES`, `ANERUN_MISTRAL_MAX_TOKENS` and `ANERUN_MISTRAL_REPEATS` select cases, the loaded cap and timing repeats.
 
 ## pplx-embed-v1-0.6b
 
