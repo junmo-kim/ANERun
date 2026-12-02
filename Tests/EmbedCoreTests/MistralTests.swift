@@ -7,18 +7,25 @@ import Testing
 struct MistralTests {
     // MARK: Package contract
 
-    @Test func loadsTheFourBlockWindowOnlyWhenAFourthTileFits() throws {
+    @Test func packsUpTo2048TokensAndLoadsTheTiledPathOnlyAbove() throws {
         let contract = try PPLXPackageContract.parse(.object(Self.root), files: Self.files)
         #expect(contract.model == .mistralMultimodalEmbed)
         let layers = (0..<14).flatMap { ["pre\($0)", "post\($0)"] }
-        let tiled = ["embed_64"] + layers + ["attn_Q2048_K2048"]
-        for (cap, expected) in [(2, ["embed_64"]), (64, ["embed_64"]), (65, tiled), (2048, tiled), (6144, tiled),
+        let packed = ["embed_64", "embed_256", "embed_512", "embed_1024", "embed_2048"]
+        let tiled = packed + layers + ["attn_Q2048_K2048"]
+        for (cap, expected) in [(2, ["embed_64"]), (64, ["embed_64"]), (65, Array(packed[0..<2])), (512, Array(packed[0..<3])),
+                                (513, Array(packed[0..<4])), (2048, packed), (2049, tiled), (6144, tiled),
                                 (6145, tiled + ["attn_Q2048_K8192"]), (131_072, tiled + ["attn_Q2048_K8192"])] {
             let functions = contract.requiredFunctions(for: cap)
             #expect(functions.map(\.function) == expected, "cap \(cap)")
-            #expect(functions.allSatisfy { $0.runtimeFunctionName == nil })
-            #expect(contract.requiredPackages(for: cap) == expected)
+            #expect(functions.allSatisfy { $0.runtimeFunctionName == $0.function })
+            #expect(contract.requiredPackages(for: cap) == ["MistralText"])
         }
+        let bucket = try #require(contract.requiredFunctions(for: 2048).last)
+        #expect(bucket.inputs.map(\.name) == ["inputs_embeds", "h0", "bias", "cos", "sin", "pool"])
+        #expect(bucket.inputs.map(\.shape) == [[1, 2048, 1792], [1, 2048, 1792], [1, 1, 2048, 2048], [2048, 64], [2048, 64],
+                                               [64, 2048]])
+        #expect(bucket.outputs.map(\.shape) == [[64, 1792]])
         #expect(Set(PPLXPackageContract.requiredAssets(for: .mistralMultimodalEmbed)) == Set(Self.assets.map(\.0)))
         let window = try #require(contract.requiredFunctions(for: 131_072).last)
         #expect(window.role == .window && window.length == 8192)
@@ -43,7 +50,7 @@ struct MistralTests {
         #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(Self.root), files: missing) }
         var root = Self.root
         var functions = Self.functions
-        functions[1]["inputs"] = .array([Self.tensor("xs", [1, 2048, 1792])])
+        functions[5]["inputs"] = .array([Self.tensor("xs", [1, 2048, 1792])])
         root["functions"] = .array(functions.map(JSONValue.object))
         #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(root), files: Self.files) }
     }
@@ -167,6 +174,17 @@ struct MistralTests {
         #expect(vector[2...].allSatisfy { $0 == 0 })
     }
 
+    @Test func plannerUsesTheMeasuredBucketCosts() {
+        let planner = PackingPlanner(lengths: MistralContract.packedLengths, costs: MistralContract.packedCosts)
+        let documents = planner.plan(Array(repeating: 300, count: 32))
+        #expect(documents.count == 11 && documents.allSatisfy { $0.length == 1024 })
+        #expect(Set(documents.flatMap { $0.segments.map(\.item) }) == Set(0..<32))
+        #expect(planner.plan([100]).map(\.length) == [256])
+        #expect(planner.plan([1500]).map(\.length) == [2048])
+        #expect(planner.plan(Array(repeating: 7, count: 8)).map(\.length) == [64])
+        #expect(MistralContract.packedLengths.map(MistralContract.slots(forLength:)) == [8, 8, 16, 32, 64])
+    }
+
     @Test func runtimePoolsThroughTheFirstEOS() throws {
         #expect(try MistralTextRuntime.pooledPrefix([1, 5, 2, 9, 2], index: 0) == [1, 5, 2])
         #expect(throws: RuntimeError.self) { try MistralTextRuntime.pooledPrefix([1, 5, 6], index: 0) }
@@ -175,20 +193,24 @@ struct MistralTests {
 
     // MARK: Self-test descriptor
 
-    @Test func selfTestRequiresBothRoutesWithTemplateTokens() throws {
+    @Test func selfTestRequiresEveryRouteWithTemplateTokens() throws {
         let blob = Data(count: 4 * 1024 * 4)
-        func descriptor(_ packed: [[Int]], _ tiled: [[Int]]) -> JSONValue {
-            ["format": "anerun-mistral-selftest/1", "cases": [
-                ["function": "embed_64", "kind": "route", "offset": 0, "sequences": .array(packed.map { .array($0.map(JSONValue.int)) })],
-                ["function": "tiled", "kind": "route", "offset": 8192, "sequences": .array(tiled.map { .array($0.map(JSONValue.int)) })],
-            ]]
+        func route(_ name: String, _ sequences: [[Int]]) -> JSONValue {
+            ["function": .string(name), "kind": "route", "offset": 0, "sequences": .array(sequences.map { .array($0.map(JSONValue.int)) })]
+        }
+        func descriptor(_ packed: [[Int]], _ tiled: [[Int]], omit: String? = nil) -> JSONValue {
+            let buckets = [256, 512, 1024, 2048].map { route("embed_\($0)", [[1] + Array(repeating: 9, count: $0 / 2) + [2]]) }
+            let cases = [route("embed_64", packed)] + buckets + [route("tiled", tiled)]
+            return ["format": "anerun-mistral-selftest/1",
+                    "cases": .array(cases.filter { $0["function"]?.stringValue != omit })]
         }
         let long = [1] + Array(repeating: 9, count: 100) + [2]
         let suite = try MistralSelfTest.parse(descriptor([[1, 5, 2], [1, 6, 7, 2]], [long]), blob: blob)
         #expect(suite.routes["embed_64"]?.sequences.count == 2)
         #expect(suite.routes["tiled"]?.sequences.first?.count == 102)
         for bad in [descriptor([[5, 2]], [long]), descriptor([[1, 2, 5, 2]], [long]), descriptor([[1, 5, 2]], [[1, 5, 2]]),
-                    descriptor([[1, 5, 2]], [long, long])] {
+                    descriptor([[1, 5, 2]], [long, long]), descriptor([[1, 5, 2]], [long], omit: "embed_512"),
+                    descriptor(Array(repeating: [1, 2], count: 9), [long])] {
             #expect(throws: ServiceError.self) { try MistralSelfTest.parse(bad, blob: blob) }
         }
     }
@@ -212,16 +234,19 @@ struct MistralTests {
     private static let functions: [JSONObject] = {
         func declaration(_ role: String, _ name: String, inputs: [JSONValue], outputs: [JSONValue],
                          length: Int? = nil, layer: Int? = nil) -> JSONObject {
-            var result: JSONObject = ["role": .string(role), "function": .string(name), "package": .string(name),
+            var result: JSONObject = ["role": .string(role), "function": .string(name), "package": "MistralText",
                                       "inputs": .array(inputs), "outputs": .array(outputs)]
             result["length"] = length.map(JSONValue.int)
             result["layer"] = layer.map(JSONValue.int)
             return result
         }
         let hidden = [1, 2048, 1792]
-        var result = [declaration("packed", "embed_64", inputs: [
-            tensor("inputs_embeds", [1, 64, 1792]), tensor("bias", [1, 1, 64, 64]), tensor("pool", [8, 64]),
-        ], outputs: [tensor("pooled", [8, 1792], "fp32")], length: 64)]
+        var result = [64, 256, 512, 1024, 2048].map { s in
+            declaration("packed", "embed_\(s)", inputs: [
+                tensor("inputs_embeds", [1, s, 1792]), tensor("h0", [1, s, 1792]), tensor("bias", [1, 1, s, s]), tensor("cos", [s, 64]),
+                tensor("sin", [s, 64]), tensor("pool", [max(8, s / 32), s]),
+            ], outputs: [tensor("pooled", [max(8, s / 32), 1792], "fp32")], length: s)
+        }
         for layer in 0..<14 {
             result.append(declaration("pre", "pre\(layer)", inputs: [tensor("h", hidden)],
                                       outputs: [tensor("q", hidden), tensor("k", hidden), tensor("v", hidden)], layer: layer))
@@ -238,7 +263,7 @@ struct MistralTests {
         return result
     }()
 
-    private static let packages = functions.map { $0["function"]!.stringValue! }
+    private static let packages = ["MistralText"]
 
     private static let files = assets.map { entry($0.0, size: $0.1) } + packages.flatMap {
         [entry("\($0).mlpackage/Manifest.json"), entry("\($0).mlpackage/Data/com.apple.CoreML/model.mlmodel")]

@@ -3,23 +3,28 @@
 The host runs the tower as fixed-shape functions, so the text length is bounded only by the
 configured token cap:
   pre{L}   h (1,T,D) fp16 -> q, k, v (1,T,D): projections of the input RMSNorm output, which the
-           host computes in FP32 from its residual. A per-row norm scale rounded to FP16 inside the
-           graph scales q and k of the row coherently and shifts its attention logits; on the ANE
-           that alone lowered a 4,000-token case to cosine 0.99984. The q/k rows of each head are
-           reordered from interleaved RoPE pairs to [even | odd], so the host rotates contiguous
-           halves in FP32. q.k is unchanged because both sides use the same order.
+           host computes in FP32 from its residual (q already carries 1/sqrt(Dh)). The q/k rows of
+           each head are reordered from interleaved RoPE pairs to [even | odd], so the host rotates
+           contiguous halves in FP32. q.k is unchanged because both sides use the same order.
   window   q (1,H,T,Dh), k/v (nb,H,B,Dh) consecutive key blocks, qpos (1,1,T,1), kpos (1,1,1,nb*B)
            -> out (1,H,T,Dh) normalized inside the window, peak and mass (1,H,T,1). A key is
            visible when kpos <= qpos, so the causal and padding mask is an input. The host merges
            windows with the log-sum-exp rule in FP32.
   post{L}  xs, o (1,T,D) -> a = o_proj(o), d = mlp(norm(xs + a)). The host keeps the residual
            in FP32: x += a + d.
-  embed_64 the whole tower over 64 packed rows with a block-diagonal causal bias, pooling the raw
-           residual at each text's EOS row. The host applies the final norm and the projection.
+  embed_S  the whole tower over S packed rows (S = 64 ... 2048) with a block-diagonal causal bias and
+           each text's rotary table as inputs, pooling the raw residual at each text's EOS row. The
+           host applies the final norm and the projection, and passes the first layer's input norm
+           (h0) in FP32: the in-graph norm of the small token embeddings lost precision on the ANE and
+           lowered a 1,000-token English text to cosine 0.99976 (bisected to layer 0 alone).
+
+Every function lives in one multifunction package, so identical weights are stored once.
 
 FP16 guards, sized from FP32 activation ranges (residual max ~890 at the BOS row):
   * RMSNorm divides each row by max|x|/16 and sums squares with a matmul (no overflow, matmul
-    accumulation precision).
+    accumulation precision). In the packed graphs only power-of-two constants touch the row scale
+    (irrational factors are folded into the weight, rounded per element) and one Newton step
+    corrects 1/rms (RMSNorm.exact).
   * Projections scale both operands by powers of two so small products are not flushed on the
     Neural Engine; the sum is scaled back exactly.
   * SiLU uses only nonpositive exponents.
@@ -41,8 +46,8 @@ THETA = 1_000_000.0
 TILE = 2048          # query rows per pre/post/window call, and keys per stored block
 QUERY_BLOCK = 256    # query rows per in-graph score tensor (1,H,256,2048)
 WINDOW_BLOCKS = (1, 4)  # key blocks per window function
-PACKED = 64
-PACKED_SLOTS = 8
+PACKED_LENGTHS = (64, 256, 512, 1024, 2048)
+TEXT_PACKAGE = "MistralText"
 PROB_SCALE = 64.0
 MASKED = -30000.0
 GUARD = {"qkv": (32.0, 2.0), "o": (32.0, 2.0), "inner": (32.0, 4.0), "down": (16.0, 4.0)}
@@ -81,7 +86,8 @@ class Weights:
             self.layers.append({
                 "input_norm": g(p + "input_layernorm.weight"),
                 "post_norm": g(p + "post_attention_layernorm.weight"),
-                "q": half_split(g(a + "q_proj.weight")),
+                # 1/sqrt(head_dim) folded into q: one rounded FP16 constant would scale every logit alike.
+                "q": half_split(g(a + "q_proj.weight")) / math.sqrt(HEAD_DIM),
                 "k": half_split(g(a + "k_proj.weight")),
                 "v": g(a + "v_proj.weight"),
                 "o": g(a + "o_proj.weight"),
@@ -115,23 +121,48 @@ def silu(x, guard=True):
     return x * torch.exp(torch.clamp(x, max=0.0)) / (1 + torch.exp(-x.abs()))
 
 
+def slots(length):
+    return max(8, length // 32)
+
+
 class RMSNorm(nn.Module):
     """x / sqrt(mean(x^2) + eps) * w over the last axis, bounded for FP16."""
 
-    def __init__(self, w, eps=EPS):
+    def __init__(self, w, eps=EPS, precise=False):
         super().__init__()
         self.weight = nn.Parameter(w.clone(), requires_grad=False)
         self.root = math.sqrt(eps)
         self.dot = 8 / math.sqrt(w.numel())
+        self.precise = precise
         self.register_buffer("ones", torch.ones(w.numel(), 1), persistent=False)
+        # y / sqrt(sum(y^2)/1792) = y sqrt(28) / sqrt(sum(y^2)/64) = y sqrt(32) r1 with r1 ~ sqrt(7/8) / sqrt(E).
+        self.folded = nn.Parameter(w * math.sqrt(32), requires_grad=False) if precise else None
 
     def forward(self, x):
+        if self.precise:
+            return self.exact(x)
         scale = torch.clamp(x.abs().amax(-1, keepdim=True) / 16, min=self.root)
         y = x / scale
         t = y * self.dot
         e = (8 * self.root) / scale
         energy = torch.matmul(t * t, self.ones) + e * e
         return y * (8 * torch.rsqrt(energy)) * self.weight
+
+    def exact(self, x):
+        """The same norm with only power-of-two constants on the row scale. An FP16 constant such as
+        8/sqrt(1792) is rounded once and scales every row alike (+3.6e-4 on the ANE), which shifts all
+        attention logits; sqrt(32) is instead folded into the weight, rounded per element. A Newton step
+        corrects 1/sqrt(E): its residual sums u^2 - 1/2 so the partial sums stay small."""
+        scale = torch.clamp(x.abs().amax(-1, keepdim=True) / 16, min=self.root)
+        y = x / scale
+        t = y * 0.125
+        e = math.sqrt(28 * EPS) / scale
+        energy = torch.matmul(t * t, self.ones) + e * e      # sum(y^2)/64 + 28 eps/scale^2
+        r1 = torch.rsqrt(energy * (8 / 7))                    # ~ sqrt(7/8) / sqrt(E)
+        u = t * (r1 * 32)
+        g = torch.matmul(u * u - 0.5, self.ones) + (e * (r1 * 32)) ** 2   # 1024 E r1^2 - 896
+        o1 = (y * self.folded) * r1
+        return o1 + o1 * (g * (-0.5 / 896))
 
 
 def scales(guard, key):
@@ -143,7 +174,7 @@ class Pre(nn.Module):
 
     def __init__(self, layer, guard=True, norm=False):
         super().__init__()
-        self.norm = RMSNorm(layer["input_norm"]) if norm else None
+        self.norm = RMSNorm(layer["input_norm"], precise=True) if norm else None
         self.q = Linear(layer["q"], scales(guard, "qkv"))
         self.k = Linear(layer["k"], scales(guard, "qkv"))
         self.v = Linear(layer["v"], scales(guard, "qkv"))
@@ -155,11 +186,11 @@ class Pre(nn.Module):
 
 
 class Post(nn.Module):
-    def __init__(self, layer, guard=True):
+    def __init__(self, layer, guard=True, precise=False):
         super().__init__()
         self.guard = guard
         self.o = Linear(layer["o"], scales(guard, "o"))
-        self.norm = RMSNorm(layer["post_norm"])
+        self.norm = RMSNorm(layer["post_norm"], precise=precise)
         self.gate = Linear(layer["gate"], scales(guard, "inner"))
         self.up = Linear(layer["up"], scales(guard, "inner"))
         self.down = Linear(layer["down"], scales(guard, "down"))
@@ -223,32 +254,39 @@ def rotary_tables(rows):
 
 
 class Packed(nn.Module):
-    """The whole tower over packed rows. bias (1,1,S,S) is additive (0 or MASKED). pool (K,S)
-    selects each text's EOS row; the output is the raw residual there (fp32)."""
+    """The whole tower over packed rows. h0 is the first layer's input norm of the token rows (host FP32).
+    bias (1,1,S,S) is additive (0 or MASKED); cos/sin (S, Dh/2)
+    hold each row's rotary angle within its own text. pool (K,S) selects each text's EOS row; the
+    output is the raw residual there (fp32)."""
 
-    def __init__(self, weights, rows=PACKED, guard=True):
+    def __init__(self, weights, rows, guard=True):
         super().__init__()
         self.rows = rows
-        self.pre = nn.ModuleList(Pre(layer, guard, norm=True) for layer in weights.layers)
-        self.post = nn.ModuleList(Post(layer, guard) for layer in weights.layers)
-        cos, sin = rotary_tables(rows)
-        self.register_buffer("cos", cos, persistent=False)
-        self.register_buffer("sin", sin, persistent=False)
+        # The first layer reads the host's FP32 norm of the token rows (h0): token embeddings are small
+        # enough that the in-graph norm loses them on the ANE (cosine 0.99976 at 1,000 tokens).
+        self.pre = nn.ModuleList(Pre(layer, guard, norm=i > 0) for i, layer in enumerate(weights.layers))
+        self.post = nn.ModuleList(Post(layer, guard, precise=True) for layer in weights.layers)
 
     def heads(self, x):
         return x.reshape(1, self.rows, HEADS, HEAD_DIM).transpose(1, 2)
 
-    def rotate(self, x):
+    @staticmethod
+    def rotate(x, cos, sin):
         half = HEAD_DIM // 2
         a, b = x[..., :half], x[..., half:]
-        return torch.cat((a * self.cos - b * self.sin, b * self.cos + a * self.sin), -1)
+        return torch.cat((a * cos - b * sin, b * cos + a * sin), -1)
 
-    def forward(self, inputs_embeds, bias, pool):
+    def forward(self, inputs_embeds, h0, bias, cos, sin, pool):
         x = inputs_embeds
-        for pre, post in zip(self.pre, self.post):
-            q, k, v = pre(x)
-            q = self.rotate(self.heads(q)) * (HEAD_DIM ** -0.5)
-            o, _, _ = attend(q, [self.rotate(self.heads(k))], [self.heads(v)], [bias])
+        for index, (pre, post) in enumerate(zip(self.pre, self.post)):
+            q, k, v = pre(h0 if index == 0 else x)
+            q = self.rotate(self.heads(q), cos, sin)
+            k, v = self.rotate(self.heads(k), cos, sin), self.heads(v)
+            outs = []
+            for start in range(0, self.rows, QUERY_BLOCK):
+                rows = slice(start, start + QUERY_BLOCK)
+                outs.append(attend(q[:, :, rows], [k], [v], [bias[:, :, rows]])[0])
+            o = torch.cat(outs, 2) if len(outs) > 1 else outs[0]
             a, d = post(x, o.transpose(1, 2).reshape(1, self.rows, HIDDEN))
             x = x + a + d
         return torch.matmul(pool, x[0])
@@ -263,25 +301,29 @@ def window_name(blocks):
 
 
 def function_specs():
-    """The fixed ABI mirrored by PPLXPackageContract.swift (clipstralGroups)."""
-    yield dict(role="packed", package="embed_64", function="embed_64", length=PACKED, inputs=[
-        tensor("inputs_embeds", (1, PACKED, HIDDEN)),
-        tensor("bias", (1, 1, PACKED, PACKED)),
-        tensor("pool", (PACKED_SLOTS, PACKED)),
-    ], outputs=[tensor("pooled", (PACKED_SLOTS, HIDDEN), "fp32")])
+    """The fixed ABI mirrored by PPLXPackageContract.swift (mistralGroups). One package holds every function."""
+    for length in PACKED_LENGTHS:
+        yield dict(role="packed", package=TEXT_PACKAGE, function=f"embed_{length}", length=length, inputs=[
+            tensor("inputs_embeds", (1, length, HIDDEN)),
+            tensor("h0", (1, length, HIDDEN)),
+            tensor("bias", (1, 1, length, length)),
+            tensor("cos", (length, HEAD_DIM // 2)),
+            tensor("sin", (length, HEAD_DIM // 2)),
+            tensor("pool", (slots(length), length)),
+        ], outputs=[tensor("pooled", (slots(length), HIDDEN), "fp32")])
     hidden = (1, TILE, HIDDEN)
     for layer in range(LAYERS):
         xs = tensor("xs", hidden)
-        yield dict(role="pre", package=f"pre{layer}", function=f"pre{layer}", layer=layer,
+        yield dict(role="pre", package=TEXT_PACKAGE, function=f"pre{layer}", layer=layer,
                    inputs=[tensor("h", hidden)], outputs=[tensor("q", hidden), tensor("k", hidden), tensor("v", hidden)])
-        yield dict(role="post", package=f"post{layer}", function=f"post{layer}", layer=layer,
+        yield dict(role="post", package=TEXT_PACKAGE, function=f"post{layer}", layer=layer,
                    inputs=[xs, tensor("o", hidden)], outputs=[tensor("a", hidden), tensor("d", hidden)])
     heads = (1, HEADS, TILE, HEAD_DIM)
     rows = (1, HEADS, TILE, 1)
     for blocks in WINDOW_BLOCKS:
         keys = (blocks, HEADS, TILE, HEAD_DIM)
         name = window_name(blocks)
-        yield dict(role="window", package=name, function=name, length=blocks * TILE, inputs=[
+        yield dict(role="window", package=TEXT_PACKAGE, function=name, length=blocks * TILE, inputs=[
             tensor("q", heads), tensor("k", keys), tensor("v", keys),
             tensor("qpos", (1, 1, TILE, 1)), tensor("kpos", (1, 1, 1, blocks * TILE)),
         ], outputs=[tensor("out", heads), tensor("peak", rows), tensor("mass", rows)])
@@ -290,7 +332,7 @@ def function_specs():
 def module(weights, spec, guard=True):
     role = spec["role"]
     if role == "packed":
-        return Packed(weights, guard=guard)
+        return Packed(weights, spec["length"], guard=guard)
     if role == "window":
         return Window(spec["length"] // TILE)
     layer = weights.layers[spec["layer"]]

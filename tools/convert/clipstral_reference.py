@@ -89,12 +89,30 @@ def generate(hf_dir, out):
     out.mkdir(parents=True, exist_ok=True)
     tok = tokenizer(hf_dir)
     model = model_for(hf_dir)
+    def lines(start, count):
+        return encode(tok, "".join(LONG_LINE.format(i=i) for i in range(start, start + count)))
+
+    short = [encode(tok, SHORT_CASES[name]) for name in ("english", "korean", "code")]
+    # Each packed route fills more rows than the next smaller bucket, with several texts per call.
     routes = {
-        "embed_64": [encode(tok, SHORT_CASES[name]) for name in ("english", "korean", "code")],
-        "tiled": [encode(tok, "".join(LONG_LINE.format(i=i) for i in range(TILED_LINES)))],
+        "embed_64": short,
+        "embed_256": [lines(100, 3), short[0], short[2]],
+        "embed_512": [lines(200, 6), short[1]],
+        "embed_1024": [lines(0, TILED_LINES)] + short,
+        "embed_2048": [lines(300, 23), lines(400, 6), short[0]],
+        "tiled": [lines(0, TILED_LINES)],
     }
-    if sum(map(len, routes["embed_64"])) > 64 or len(routes["tiled"][0]) <= 64:
-        raise ValueError("self-test inputs do not fit their routes")
+    previous = 0
+    for function, sequences in routes.items():
+        if function == "tiled":
+            continue
+        length = int(function.split("_")[1])
+        rows = sum(map(len, sequences))
+        if not previous < rows <= length or len(sequences) > max(8, length // 32):
+            raise ValueError(f"{function} self-test rows {rows} do not fill ({previous}, {length}]")
+        previous = length
+    if len(routes["tiled"][0]) <= 64:
+        raise ValueError("the tiled self-test must exceed the smallest bucket")
     cases = []
     with (out / "selftest.bin").open("wb") as vectors:
         for function, sequences in routes.items():

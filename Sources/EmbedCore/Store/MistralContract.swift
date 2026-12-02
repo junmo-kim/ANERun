@@ -14,8 +14,17 @@ public enum MistralContract {
     public static let tileRows = 2048
     /// Key blocks of each window function, largest first in the host's greedy cover.
     public static let windowBlocks = [4, 1]
-    public static let packedRows = 64
-    public static let packedSlots = 8
+    /// Row counts of the whole-tower packed functions embed_S.
+    public static let packedLengths = [64, 256, 512, 1024, 2048]
+    /// Every function is in this multifunction package, so identical weights are stored once.
+    public static let textPackage = "MistralText"
+
+    /// Texts per packed call, as for the EmbeddingGemma 2 buckets.
+    public static func slots(forLength length: Int) -> Int { max(8, length / 32) }
+
+    /// Warm latency in ms of one full call of each packed function on an M4 (MistralHardwareTests).
+    /// Only the ratios matter to the planner.
+    public static let packedCosts: [Int: Double] = [64: 20, 256: 48, 512: 100, 1024: 250, 2048: 680]
 
     static let tokenTable = "embeddings.bf16"
     static let finalNorm = "final_norm.f32"

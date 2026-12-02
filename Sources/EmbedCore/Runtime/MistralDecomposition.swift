@@ -250,7 +250,8 @@ enum MistralDecomposition {
     static let headWidth = MistralContract.headWidth
     static let layers = MistralContract.layers
     private static let blockElements = heads * tileRows * headWidth
-    private static let queryScale = 1 / Float(headWidth).squareRoot()
+    /// The converter folds 1/sqrt(head width) into the q projection.
+    private static let queryScale: Float = 1
 
     struct Profile: Sendable {
         let vector: [Float]
@@ -608,34 +609,56 @@ enum MistralDecomposition {
     }
 }
 
-/// Up to eight short texts (each through its first EOS) packed into one 64-row embed_64 call.
+/// Texts (each through its first EOS) packed into one whole-tower embed_S call. Each text gets its own causal
+/// block of the bias and its own rotary angles from position 0, as when it runs alone.
 enum MistralPacked {
     static let masked: Float16 = -30_000
 
-    static func embed(_ sequences: [ArraySlice<Int32>], runner: any PPLXPredicting, assets: MistralAssets)
-        async throws -> [[Float]]
+    static func embed(_ sequences: [ArraySlice<Int32>], length: Int, runner: any PPLXPredicting, assets: MistralAssets,
+                      rotary: MistralRotary) async throws -> [[Float]]
     {
-        let length = MistralContract.packedRows
-        let slots = MistralContract.packedSlots
+        let slots = MistralContract.slots(forLength: length)
         let width = MistralContract.hidden
-        guard !sequences.isEmpty, sequences.count <= slots,
+        let half = MistralRotary.frequencies
+        guard MistralContract.packedLengths.contains(length), !sequences.isEmpty, sequences.count <= slots,
               sequences.allSatisfy({ !$0.isEmpty && $0.last == MistralContract.eos }),
-              sequences.reduce(0, { $0 + $1.count }) <= length
+              sequences.reduce(0, { $0 + $1.count }) <= length, rotary.cosine.count >= length * half
         else { throw RuntimeError.model("mistral packing needs 1...\(slots) texts ending in </s> within \(length) rows") }
         try Task.checkCancellation()
         let embeddings = try PPLXTensor.half([1, length, width], zero: true)
+        let normalized = try PPLXTensor.half([1, length, width], zero: true)
         let bias = try PPLXTensor.half([1, 1, length, length])
+        let cosine = try PPLXTensor.half([length, half], zero: true)
+        let sine = try PPLXTensor.half([length, half], zero: true)
         let pool = try PPLXTensor.half([slots, length], zero: true)
-        var floats = [Float](repeating: 0, count: length * width)
         var ranges: [Range<Int>] = []
         var used = 0
+        let capacity = sequences.map(\.count).max()! * width
+        var floats = [Float](repeating: 0, count: capacity)
+        var norms = floats
         for sequence in sequences {
-            try floats.withUnsafeMutableBufferPointer { try assets.table.gatherFloat(sequence, into: $0.baseAddress! + used * width) }
-            ranges.append(used..<(used + sequence.count))
-            used += sequence.count
-        }
-        try floats.withUnsafeBufferPointer {
-            try PPLXHostMath.toHalf($0.baseAddress!, PPLXHostMath.halfPointer(embeddings), count: used * width)
+            let rows = sequence.count
+            try floats.withUnsafeMutableBufferPointer { buffer in
+                try norms.withUnsafeMutableBufferPointer { normalizedRows in
+                    try assets.table.gatherFloat(sequence, into: buffer.baseAddress!)
+                    try PPLXHostMath.toHalf(buffer.baseAddress!, PPLXHostMath.halfPointer(embeddings) + used * width, count: rows * width)
+                    // The first layer's input norm in FP32, as on the tiled path.
+                    assets.inputNorms[0].withUnsafeBufferPointer { weight in
+                        MistralAssets.normalize(buffer.baseAddress!, rows: rows, weight: weight.baseAddress!,
+                                                into: normalizedRows.baseAddress!)
+                    }
+                    try PPLXHostMath.toHalf(normalizedRows.baseAddress!, PPLXHostMath.halfPointer(normalized) + used * width,
+                                            count: rows * width)
+                }
+            }
+            try rotary.cosine.withUnsafeBufferPointer {
+                try PPLXHostMath.toHalf($0.baseAddress!, PPLXHostMath.halfPointer(cosine) + used * half, count: rows * half)
+            }
+            try rotary.sine.withUnsafeBufferPointer {
+                try PPLXHostMath.toHalf($0.baseAddress!, PPLXHostMath.halfPointer(sine) + used * half, count: rows * half)
+            }
+            ranges.append(used..<(used + rows))
+            used += rows
         }
         let mask = PPLXHostMath.halfPointer(bias)
         mask.update(repeating: masked, count: length * length)
@@ -649,8 +672,9 @@ enum MistralPacked {
         for (slot, range) in ranges.enumerated() { selection[slot * length + range.upperBound - 1] = 1 }
 
         let pooled = try PPLXTensor.contiguous([slots, width], dtype: .float32)
-        let output = try await runner.predict("embed_\(length)", inputs: ["inputs_embeds": embeddings, "bias": bias, "pool": pool],
-                                              outputs: ["pooled": pooled])
+        let output = try await runner.predict("embed_\(length)", inputs: [
+            "inputs_embeds": embeddings, "h0": normalized, "bias": bias, "cos": cosine, "sin": sine, "pool": pool,
+        ], outputs: ["pooled": pooled])
         try Task.checkCancellation()
         let result = try PPLXTensor.output(output, "pooled")
         let strides = result.strides.map(\.intValue)

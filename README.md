@@ -319,7 +319,7 @@ Each model ships as portable Core ML source. ANERun compiles the selected packag
 
 **Qwen3** uses causal attention and pools the last token (EOS). A packed function handles inputs up to 64 tokens. Longer inputs use per-layer functions and tiled attention. ANERun normalizes the requested output dimensions.
 
-**Mistral-Multimodal-Embed** (text tower of Mistral-Multimodal-Embed-1B) uses causal attention, pools the first `</s>` and projects to 1,024 values. A packed function handles inputs up to 64 tokens. Longer inputs run 2,048-row tiles through per-layer functions and attend to keys in fixed windows of 2,048 or 8,192 keys; the host merges the windows in FP32, so the text length is bounded only by `--max-tokens` (up to 131,072). The host also applies each layer's input RMSNorm, the final norm and the projection in FP32.
+**Mistral-Multimodal-Embed** (text tower of Mistral-Multimodal-Embed-1B) uses causal attention, pools the first `</s>` and projects to 1,024 values. Whole-tower functions of 64, 256, 512, 1,024 and 2,048 rows pack several texts per call, chosen by the same cost planner as EmbeddingGemma 2. Longer inputs run 2,048-row tiles through per-layer functions and attend to keys in fixed windows of 2,048 or 8,192 keys; the host merges the windows in FP32, so the text length is bounded only by `--max-tokens` (up to 131,072). The host also applies each layer's input RMSNorm, the final norm and the projection in FP32.
 
 ### EmbeddingGemma 2 text and vision graphs
 
@@ -338,7 +338,7 @@ These checks measure cosine similarity between ANERun outputs and vectors from t
 | EmbeddingGemma 2 | Original FP32, 14 long texts of 4,097–8,192 tokens on M4 | 0.999993 minimum |
 | PPLX | Original FP32 with the publisher's int8 output quantizer, 22 inputs on M4 | 0.998850 minimum |
 | Qwen3 | Original FP32, six short inputs on M4 and one 32,768-token input | 0.999802 minimum on short inputs, 0.999897 at full context |
-| Mistral-Multimodal-Embed | Original FP32, 22 inputs of 7–131,072 tokens on M4 | 0.9999955 minimum, 0.9999992 at 131,072 tokens |
+| Mistral-Multimodal-Embed | Original FP32, 30 single inputs of 7–131,072 tokens and a batch of 32 300-token texts on M4 | 0.9999914 minimum, 0.9999992 at 131,072 tokens |
 
 The [M4 measurements](docs/PERFORMANCE.md) include model-specific input lengths and the packaged v0.2.0 checks.
 

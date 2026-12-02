@@ -152,7 +152,7 @@ def check_pplx_spec(spec, expected, *, merged):
         if (len(actual) != len(description.functions) or set(actual) != names
                 or set(spec.mlProgram.functions) != names
                 or description.defaultFunctionName != "embed_64"):
-            raise ValueError("invalid PPLXText multifunction names or default")
+            raise ValueError("invalid multifunction names or default")
     else:
         if description.functions or set(spec.mlProgram.functions) != {"main"}:
             raise ValueError("pplx single-function package must use Core ML's main function")
@@ -177,7 +177,7 @@ def write_pplx(out, source, model=None):
     from tempfile import TemporaryDirectory
 
     import coremltools as ct
-    from pplx_build import MISTRAL, MODEL, QWEN, TEXT_PACKAGE, package_names, specs_for
+    from pplx_build import MISTRAL, MODEL, QWEN, package_names, specs_for
 
     out = Path(out)
     causal = source["id"] == "Qwen/Qwen3-Embedding-0.6B"
@@ -189,7 +189,8 @@ def write_pplx(out, source, model=None):
     for name in packages:
         package = out / f"{name}.mlpackage"
         spec = ct.utils.load_spec(str(package))
-        check_pplx_spec(spec, [f for f in functions if f["package"] == name], merged=name == TEXT_PACKAGE)
+        members = [f for f in functions if f["package"] == name]
+        check_pplx_spec(spec, members, merged=len(members) > 1 or members[0]["function"] != name)
         if not (package / "Manifest.json").stat().st_size:
             raise ValueError(f"{package}/Manifest.json is empty")
         payload = package / "Data/com.apple.CoreML"

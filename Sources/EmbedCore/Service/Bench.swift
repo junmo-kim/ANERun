@@ -143,7 +143,7 @@ public enum Bench {
         } else if service.modelID == .mistralMultimodalEmbed {
             if options.buckets {
                 output["routes"] = .array(service.runtime.info.bucketLengths.map { length in
-                    ["length": .int(length), "implementation": length <= MistralContract.packedRows ? "packed" : "tiled"]
+                    ["length": .int(length), "implementation": MistralContract.packedLengths.contains(length) ? "packed" : "tiled"]
                 })
             }
         } else if !service.modelID.supportsImages {

@@ -252,7 +252,7 @@ public struct Config: Sendable, Equatable {
     public var limits: ServiceLimits {
         var limits = ServiceLimits()
         limits.maxTokens = maxTokens
-        if modelID == .qwen3Embedding || modelID == .mistralMultimodalEmbed { limits.shortTokens = 64 }
+        if modelID == .qwen3Embedding { limits.shortTokens = 64 }
         limits.maxInputs = int("max-inputs")
         limits.maxImages = int("max-images")
         limits.queryConcurrency = int("query-concurrency")

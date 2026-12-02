@@ -133,19 +133,47 @@ macOS 27 at `--max-tokens 131072`. Each row compares the returned normalized
 vector with the original model in FP32 (its own modeling code on the CPU) on
 the same token IDs, including `<s>` and `</s>`. English inputs come from
 technical documentation, Korean inputs from notes; four short natural queries
-were tokenized by the model's tokenizer. Times are the second of two calls
-through the runtime after load (one call for 65,536 and 131,072 tokens).
+were tokenized by the model's tokenizer. Times are warm calls through the
+runtime after load (median of the repeats after the first; one call for 65,536
+and 131,072 tokens).
 
 | Input | Tokens | Route | Warm time | Cosine vs. original FP32 |
 |---|---:|---|---:|---:|
-| Four queries, two 16-token texts | 7–16 | packed `embed_64` | 17–18 ms | 0.9999956 minimum |
-| English and Korean | 100–2,000 | one 2,048-row tile | 0.63–0.80 s | 0.9999968 minimum |
-| English and Korean | 4,000 | two tiles, 41 windows | 1.93–2.17 s | 0.9999980 minimum |
-| English and Korean | 8,000 | four tiles, 92 windows | 4.96–5.13 s | 0.9999955 minimum |
-| English and Korean | 16,000 | eight tiles, 236 windows | 13.95–14.24 s | 0.9999978 minimum |
+| Four queries, two 16-token texts | 7–16 | `embed_64` | 18–24 ms | 0.9999974 minimum |
+| English and Korean | 100 | `embed_256` | 48–50 ms | 0.9999973 minimum |
+| English and Korean | 256 | `embed_256` | 49 ms | 0.9999970 minimum |
+| English and Korean | 500–512 | `embed_512` | 0.10–0.11 s | 0.9999961 minimum |
+| English and Korean | 1,000–1,024 | `embed_1024` | 0.25–0.27 s | 0.9999964 minimum |
+| English and Korean | 2,000–2,048 | `embed_2048` | 0.63–0.70 s | 0.9999943 minimum |
+| 32 texts of 300 tokens, one request | 9,600 | 11 × `embed_1024` | 2.86 s | 0.9999914 minimum |
+| English and Korean | 4,000 | two tiles, 41 windows | 2.2 s | 0.9999985 minimum |
+| English and Korean | 8,000 | four tiles, 92 windows | 4.96–5.6 s | 0.9999955 minimum |
+| English and Korean | 16,000 | eight tiles, 236 windows | 13.95–15.7 s | 0.9999973 minimum |
 | Korean prefix (timing only) | 32,768 | 16 tiles, 680 windows | 43.06 s | |
-| English | 65,536 | 32 tiles, 2,192 windows | 152.92 s | 0.9999988 |
+| English | 65,536 | 32 tiles, 2,192 windows | 152.7 s | 0.9999989 |
 | Korean | 131,072 | 64 tiles, 7,712 windows | 575.27 s | 0.9999992 |
+
+Before the packed functions, every text of 65–2,048 tokens ran one 2,048-row
+tile of the tiled path. Measured on the same package with the tiled path
+forced:
+
+| Tokens | Tiled (before) | Packed (after) |
+|---:|---:|---:|
+| 100 | 0.81–0.96 s | 0.048–0.050 s |
+| 256 | 0.63–0.80 s | 0.049 s |
+| 512 | 0.65–0.75 s | 0.10 s |
+| 1,024 | 0.72–0.77 s | 0.25–0.26 s |
+| 2,048 | 0.83–0.87 s | 0.63–0.65 s |
+| 32 × 300 in one request | 20.85 s | 2.86 s |
+
+The planner packs the 32 texts three per `embed_1024` call: by the measured
+call costs (`embed_1024` 0.25 s, `embed_2048` 0.68 s) eleven 1,024-row calls
+beat six 2,048-row calls. All functions are in one multifunction package that
+stores each weight once: 1.0 GB for 35 functions (the earlier layout with
+`embed_64` beside per-layer packages took 2.0 GB), 2.5 GB installed with the
+compiled copy and the token table. Loading at the default 2,048-token cap took
+99 s with a cold Neural Engine compile and under 3 s once compiled (a whole
+`anerun embed` invocation); at 131,072 tokens a cold load took 153 s.
 
 At 131,072 tokens the window calls took 526.9 s, pre and post 24.9 s and the
 host (FP32 norms, rotary, window merges, residual) 21.8 s. Attention cost grows
@@ -153,13 +181,18 @@ with the square of the length: a 2,048 × 8,192 window call costs about
 4 ns per query-key pair across the 14 heads, and splitting the score tensor
 into smaller query blocks or per-head operations did not lower it. Peak
 process footprint was 3.67 GiB (residual in FP32, keys and values in FP16 for
-all positions). Loading with a cold Neural Engine compile took 36 s, and 2.4 s
-once compiled.
+all positions). The 32,768- and 131,072-token rows were measured before the q
+projection took over the 1/sqrt(128) scale; 16,000 and 65,536 tokens were
+rechecked afterwards.
 
-The in-graph input RMSNorm was the one precision change from the Core AI
-proof of concept: rounding the per-row norm scale to FP16 scales q and k of a
-row together and shifted its attention logits, which lowered a 4,000-token
-input to cosine 0.99984. The host now normalizes in FP32 before `pre{L}`.
+The input RMSNorm was the one precision change from the Core AI proof of
+concept. Computed inside the graph on the Neural Engine, it lowered a
+1,000-token English text to cosine 0.99976 and a 4,000-token one to 0.99984.
+Replacing it layer by layer showed that the first layer alone was responsible,
+where the norm reads the small token embeddings; FP32 emulations with FP16
+rounding, truncation or subnormal flushing did not reproduce the loss. The host
+therefore computes the first layer's norm for the packed functions (`h0`) and
+every layer's input norm on the tiled path.
 
 ## ANERun across machines
 

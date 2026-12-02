@@ -260,31 +260,35 @@ public struct PPLXPackageContract: Sendable, Equatable {
         }
     }
 
-    /// Windows reuse one shape at every length. The one-block window alone covers any length; the cap
-    /// only decides whether the four-block window can be used (a fourth query tile starts after 6,144 rows).
-    private static let mistralGroups = [
-        Group(length: MistralContract.packedRows, functions: [mistralPacked]),
-        Group(length: MistralContract.tileRows, functions: mistralLayers + [mistralWindow(blocks: 1)]),
-        Group(length: 3 * MistralContract.tileRows, functions: []),
+    /// Packed whole-tower functions cover texts up to 2,048 tokens. Longer caps add the tiled path, whose
+    /// windows reuse one shape at every length: the one-block window alone covers any length, and the
+    /// four-block window can only be used once a fourth query tile starts (after 6,144 rows).
+    private static let mistralGroups = MistralContract.packedLengths.map { Group(length: $0, functions: [mistralPacked($0)]) } + [
+        Group(length: 3 * MistralContract.tileRows, functions: mistralLayers + [mistralWindow(blocks: 1)]),
         Group(length: 131_072, functions: [mistralWindow(blocks: 4)]),
     ]
 
-    private static var mistralPacked: Function {
-        let rows = MistralContract.packedRows
-        return Function(.packed, "embed_\(rows)", length: rows, inputs: [
+    private static func mistralPacked(_ rows: Int) -> Function {
+        let slots = MistralContract.slots(forLength: rows)
+        let half = MistralContract.headWidth / 2
+        return Function(.packed, "embed_\(rows)", package: MistralContract.textPackage, length: rows, inputs: [
             Tensor("inputs_embeds", [1, rows, MistralContract.hidden]),
+            Tensor("h0", [1, rows, MistralContract.hidden]),
             Tensor("bias", [1, 1, rows, rows]),
-            Tensor("pool", [MistralContract.packedSlots, rows]),
-        ], outputs: [Tensor("pooled", [MistralContract.packedSlots, MistralContract.hidden], .fp32)])
+            Tensor("cos", [rows, half]),
+            Tensor("sin", [rows, half]),
+            Tensor("pool", [slots, rows]),
+        ], outputs: [Tensor("pooled", [slots, MistralContract.hidden], .fp32)])
     }
 
     private static let mistralLayers: [Function] = (0..<MistralContract.layers).flatMap { layer in
         let hidden = [1, MistralContract.tileRows, MistralContract.hidden]
         return [
-            Function(.pre, "pre\(layer)", layer: layer, inputs: [Tensor("h", hidden)], outputs: [
+            Function(.pre, "pre\(layer)", package: MistralContract.textPackage, layer: layer, inputs: [Tensor("h", hidden)], outputs: [
                 Tensor("q", hidden), Tensor("k", hidden), Tensor("v", hidden),
             ]),
-            Function(.post, "post\(layer)", layer: layer, inputs: [Tensor("xs", hidden), Tensor("o", hidden)], outputs: [
+            Function(.post, "post\(layer)", package: MistralContract.textPackage, layer: layer,
+                     inputs: [Tensor("xs", hidden), Tensor("o", hidden)], outputs: [
                 Tensor("a", hidden), Tensor("d", hidden),
             ]),
         ]
@@ -295,7 +299,8 @@ public struct PPLXPackageContract: Sendable, Equatable {
         let heads = [1, MistralContract.heads, rows, MistralContract.headWidth]
         let keys = [blocks, MistralContract.heads, rows, MistralContract.headWidth]
         let perRow = [1, MistralContract.heads, rows, 1]
-        return Function(.window, MistralContract.windowFunction(blocks: blocks), length: blocks * rows, inputs: [
+        return Function(.window, MistralContract.windowFunction(blocks: blocks), package: MistralContract.textPackage,
+                        length: blocks * rows, inputs: [
             Tensor("q", heads), Tensor("k", keys), Tensor("v", keys),
             Tensor("qpos", [1, 1, rows, 1]), Tensor("kpos", [1, 1, 1, blocks * rows]),
         ], outputs: [Tensor("out", heads), Tensor("peak", perRow), Tensor("mass", perRow)])

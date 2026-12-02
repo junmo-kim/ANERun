@@ -238,33 +238,33 @@ def stage_merge(a, fn_dir, specs, key):
     import coremltools as ct
     from manifest import check_pplx_spec
 
-    text = [s for s in specs if s["package"] == TEXT_PACKAGE]
-    path = out / f"{TEXT_PACKAGE}.mlpackage"
-    if not text:
-        pending.discard(TEXT_PACKAGE)
+    grouped = {}
+    for spec in specs:
+        grouped.setdefault(spec["package"], []).append(spec)
     with tempfile.TemporaryDirectory(prefix="_tmp_", dir=out) as tmp:
         stage = Path(tmp)
         write_key(stage, out / MERGE_KEY, MERGE_INCOMPLETE)
         (out / COMPILE_KEY).unlink(missing_ok=True)
-        if TEXT_PACKAGE in pending:
-            print(f"[merge] starting {path.name}", flush=True)
+        for package, members in grouped.items():
+            if package not in pending:
+                continue
+            target = out / f"{package}.mlpackage"
+            staged = stage / target.name
+            if len(members) == 1 and members[0]["function"] == package:
+                shutil.copytree(fn_dir / target.name, staged)
+                replace_package(staged, target)
+                continue
+            # coremltools stores identical weight constants of the merged functions once.
+            print(f"[merge] starting {target.name}", flush=True)
             desc = ct.utils.MultiFunctionDescriptor()
-            for spec in text:
+            for spec in members:
                 name = spec["function"]
                 desc.add_function(str(fn_dir / f"{name}.mlpackage"), "main", name)
             desc.default_function_name = "embed_64"
-            staged = stage / path.name
             ct.utils.save_multifunction(desc, str(staged))
-            check_pplx_spec(ct.utils.load_spec(str(staged)), text, merged=True)
-            replace_package(staged, path)
-            print(f"[merge] {path}", flush=True)
-        for spec in specs:
-            if spec["package"] == TEXT_PACKAGE or spec["package"] not in pending:
-                continue
-            target = out / f"{spec['package']}.mlpackage"
-            staged = stage / target.name
-            shutil.copytree(fn_dir / target.name, staged)
+            check_pplx_spec(ct.utils.load_spec(str(staged)), members, merged=True)
             replace_package(staged, target)
+            print(f"[merge] {target}", flush=True)
         write_key(stage, out / MERGE_KEY, key)
 
 

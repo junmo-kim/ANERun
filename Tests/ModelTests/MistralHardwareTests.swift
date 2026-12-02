@@ -12,6 +12,8 @@ struct MistralHardwareTests {
         let id: String
         let ids: [Int32]
         let embedding: [Float]?
+        /// Cases of one group are embedded together in one request (batch throughput).
+        let group: String?
     }
 
     private func record(_ line: String) {
@@ -42,7 +44,8 @@ struct MistralHardwareTests {
         #expect(service.maxTokens == cap)
         let cases = try JSONDecoder().decode([Reference].self, from: Data(contentsOf: reference))
         let selectedIDs = MistralHardwareData.cases
-        for sample in cases where selectedIDs.isEmpty || selectedIDs.contains(sample.id) {
+        let packedLimit = runtime.info.bucketLengths.filter(MistralContract.packedLengths.contains).max() ?? 0
+        for sample in cases where (selectedIDs.isEmpty || selectedIDs.contains(sample.id)) && sample.group == nil {
             guard sample.ids.count <= cap else { continue }
             // The first run compiles nothing new; the second is the warm latency.
             var seconds: [Double] = []
@@ -51,7 +54,7 @@ struct MistralHardwareTests {
             var breakdown = ""
             for _ in 0..<MistralHardwareData.repeats {
                 let start = ContinuousClock.now
-                if sample.ids.count <= MistralContract.packedRows {
+                if sample.ids.count <= packedLimit && !MistralHardwareData.forceTiled {
                     vector = try #require(try await runtime.embed(tokenized: [sample.ids]).first)
                 } else {
                     let profile = try await runtime.profile(sample.ids)
@@ -64,7 +67,7 @@ struct MistralHardwareTests {
                 seconds.append(PPLXLayerTiming.seconds(start.duration(to: .now)))
             }
             #expect(vector.count == 1024 && vector.allSatisfy(\.isFinite))
-            let route = sample.ids.count <= MistralContract.packedRows ? "packed" : "tiled"
+            let route = sample.ids.count <= packedLimit && !MistralHardwareData.forceTiled ? "packed" : "tiled"
             let timing = seconds.map { String(format: "%.3f", $0) }.joined(separator: ",")
             if let expected = sample.embedding {
                 let cosine = Vectors.cosine(vector, expected)
@@ -75,6 +78,28 @@ struct MistralHardwareTests {
                 record(String(format: "MISTRAL TIMING %@ n=%d route=%@ seconds=[%@] windows=%d %@",
                               sample.id, sample.ids.count, route, timing, windows, breakdown))
             }
+        }
+        let groups = Dictionary(grouping: cases.filter { $0.group != nil && (selectedIDs.isEmpty || selectedIDs.contains($0.group!)) },
+                                by: { $0.group! })
+        for (name, members) in groups.sorted(by: { $0.key < $1.key }) {
+            var seconds: [Double] = []
+            var vectors: [[Float]] = []
+            for _ in 0..<MistralHardwareData.repeats {
+                let start = ContinuousClock.now
+                if MistralHardwareData.forceTiled {
+                    vectors = []
+                    for member in members { vectors.append(try await runtime.profile(member.ids).vector) }
+                } else {
+                    vectors = try await runtime.embed(tokenized: members.map(\.ids))
+                }
+                seconds.append(PPLXLayerTiming.seconds(start.duration(to: .now)))
+            }
+            let cosines = zip(vectors, members).compactMap { vector, member in member.embedding.map { Vectors.cosine(vector, $0) } }
+            let minimum = cosines.min() ?? .nan
+            record(String(format: "MISTRAL BATCH %@ texts=%d tokens=%d route=%@ seconds=[%@] min_cos=%.7f", name, members.count,
+                          members.reduce(0) { $0 + $1.ids.count }, MistralHardwareData.forceTiled ? "tiled" : "planned",
+                          seconds.map { String(format: "%.3f", $0) }.joined(separator: ","), minimum))
+            #expect(cosines.allSatisfy { $0 >= 0.9999 }, "\(name): minimum cosine \(minimum)")
         }
     }
 }
@@ -91,6 +116,9 @@ private enum MistralHardwareData {
     static var enabled: Bool { paths != nil }
 
     static var maxTokens: Int { Int(ProcessInfo.processInfo.environment["ANERUN_MISTRAL_MAX_TOKENS"] ?? "") ?? 131_072 }
+
+    /// Time the tiled path even where a packed function would serve (the route before packed buckets).
+    static var forceTiled: Bool { ProcessInfo.processInfo.environment["ANERUN_MISTRAL_FORCE_TILED"] == "1" }
 
     static var repeats: Int { Int(ProcessInfo.processInfo.environment["ANERUN_MISTRAL_REPEATS"] ?? "") ?? 2 }
 

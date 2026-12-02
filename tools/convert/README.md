@@ -57,12 +57,14 @@ HF="$W/models/Mistral-Multimodal-Embed-1B"
 .venv/bin/python -I build.py --model mistral-multimodal-embed --hf-dir "$HF" --out "$W/dist"
 ```
 
-`clipstral.py` defines the functions; `clipstral_reference.py` writes the self-test from the model's own modeling code (`trust_remote_code`) in FP32 on the CPU. The text tower is built as fixed-shape functions, so no function depends on the text length:
+`clipstral.py` defines the functions; `clipstral_reference.py` writes the self-test from the model's own modeling code (`trust_remote_code`) in FP32 on the CPU, one route per packed function plus the tiled route. Every function is in one multifunction package, `MistralText`, which stores each weight once (1.0 GB for 35 functions). No function depends on the text length:
 
-- `pre{L}` projects 2,048 rows that the host has already normalized in FP32 (input RMSNorm × weight). Each head's q/k rows are reordered from interleaved RoPE pairs to `[even | odd]`, so the host rotates contiguous halves in FP32 with the source's float32 phases. A per-row norm scale rounded to FP16 inside the graph lowered a 4,000-token case to cosine 0.99984; with the host norm every tested length stays above 0.99999.
+- `embed_64`, `embed_256`, `embed_512`, `embed_1024` and `embed_2048` run the whole tower over packed texts (up to max(8, S/32) per call) with the block-diagonal causal bias and each text's rotary table as inputs, and return the raw residual at each EOS row. The host passes the first layer's input norm in FP32 (`h0`): token embeddings are small enough that the in-graph norm loses them on the Neural Engine, which lowered a 1,000-token English text to cosine 0.99976. The other norms run in the graph with only power-of-two constants on the row scale (`8/sqrt(1792)` rounded to FP16 scaled every row by +3.6e-4) and one Newton correction; `1/sqrt(128)` is folded into the q projection for the same reason.
+- `pre{L}` projects 2,048 rows that the host has already normalized in FP32 (input RMSNorm × weight). Each head's q/k rows are reordered from interleaved RoPE pairs to `[even | odd]`, so the host rotates contiguous halves in FP32 with the source's float32 phases.
 - `attn_Q2048_K2048` and `attn_Q2048_K8192` attend one query tile to one or four consecutive 2,048-key blocks. Key and query positions are inputs, so the same graph serves the causal diagonal block, earlier blocks and padding. Each call returns the output normalized inside the window with the row peak and mass; the host merges windows with the log-sum-exp rule in FP32.
 - `post{L}` returns the o-projection and the MLP delta; the host keeps the residual in FP32.
-- `embed_64` runs the whole tower over up to eight packed texts of at most 64 tokens with a block-diagonal causal bias and returns the raw residual at each EOS row.
+
+The runtime packs texts of up to 2,048 tokens with the EmbeddingGemma 2 cost planner (measured M4 call latencies in `MistralContract.packedCosts`) and runs longer texts through the tiled path, which it loads only for caps above 2,048.
 
 The host applies the final RMSNorm, the 1,792 → 1,024 text projection and L2 normalization in FP32, and pools at the first EOS as the model does. Projections scale both operands by powers of two (q/k/v and o 32 × 2, gate/up 32 × 4, down 16 × 4), SiLU uses nonpositive exponents and attention weights are multiplied by 64 before `@ V`, as in the Core AI proof of concept.
 
@@ -73,7 +75,7 @@ To compare against FP32 at chosen lengths, write a JSON list of `{"id", "ids"}` 
 ANEEMBED_TEST_MODEL_DIR="$W/dist" ANERUN_MISTRAL_REFERENCE=reference.json swift test -c release --filter MistralHardwareTests
 ```
 
-Cases without `embedding` are timed only. `ANERUN_MISTRAL_CASES`, `ANERUN_MISTRAL_MAX_TOKENS` and `ANERUN_MISTRAL_REPEATS` select cases, the loaded cap and timing repeats.
+Cases without `embedding` are timed only, and cases with the same `group` are embedded in one request. `ANERUN_MISTRAL_CASES` (case IDs or group names), `ANERUN_MISTRAL_MAX_TOKENS` and `ANERUN_MISTRAL_REPEATS` select cases, the loaded cap and timing repeats; `ANERUN_MISTRAL_FORCE_TILED=1` times the tiled path where a packed function would serve.
 
 ## pplx-embed-v1-0.6b
 
