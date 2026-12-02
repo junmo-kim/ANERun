@@ -16,6 +16,12 @@ pplx-embed-v1-0.6b (model weights and tokenizer)
   Tests/Fixtures/Qwen/tokenizer.json.xz is the compressed model tokenizer used by the test suite.
   Its license is in tools/convert/PPLX-LICENSE.
 
+Mistral-Multimodal-Embed-1B (tokenizer)
+  Copyright Mistral AI. Licensed under the Apache License, Version 2.0.
+  https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B
+  Tests/Fixtures/Clipstral/tokenizer.json.xz is the unchanged tokenizer.json of this model, compressed,
+  used only by the test suite. Tests/Fixtures/Clipstral/golden.jsonl.xz holds token ids produced from it.
+
 Behaviour reproduced (no code copied)
   The image preprocessing reproduces, to the bit, the output of Hugging Face transformers'
   Gemma4ImageProcessor (Apache-2.0) with PyTorch/torchvision's antialiased bicubic uint8 resize

@@ -10,9 +10,26 @@ struct AddedToken {
 }
 
 struct TokenizerFile {
-    enum Format { case gemma, qwen }
+    enum Format {
+        case gemma
+        /// pplx-embed and Qwen3-Embedding: NFC, the Qwen2 split and ByteLevel.
+        case qwen
+        /// Mistral Tekken (Clipstral): no normalizer, the Tekken split, ByteLevel and ignore_merges.
+        case tekken
+
+        var isByteLevel: Bool { self != .gemma }
+
+        var splitPattern: String {
+            switch self {
+            case .gemma: preconditionFailure("Gemma splits on the normalized space only")
+            case .qwen: qwenSplitPattern
+            case .tekken: tekkenSplitPattern
+            }
+        }
+    }
 
     static let qwenSplitPattern = #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+    static let tekkenSplitPattern = #"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
 
     var vocab = ByteStringTable(minimumCapacity: 1)
     /// Merge strings back to back: merge i is (2i, 2i + 1).
@@ -22,6 +39,8 @@ struct TokenizerFile {
     var prefixIDs: [Int32] = []
     var suffixIDs: [Int32] = []
     var unknownToken: String?
+    /// BPE emits a pre-token that is itself a vocabulary entry without merging it.
+    var ignoreMerges = false
 
     var mergeCount: Int { (mergeOffsets.count - 1) / 2 }
 
@@ -56,21 +75,23 @@ struct TokenizerFile {
                             guard value["type"]?.stringValue == "NFC" else {
                                 throw TokenizerError.unsupported("Qwen normalizer must be NFC")
                             }
+                        } else if format == .tekken {
+                            guard value.isNull else { throw TokenizerError.unsupported("Tekken normalizer must be null") }
                         } else {
                             try checkNormalizer(value)
                         }
                         sawNormalizer = true
                     case "pre_tokenizer":
                         let value = try reader.parseValue()
-                        if format == .qwen {
-                            try checkQwenPreTokenizer(value)
+                        if format.isByteLevel {
+                            try checkByteLevelPreTokenizer(value, pattern: format.splitPattern)
                         } else {
                             try checkPreTokenizer(value)
                         }
                         sawPreTokenizer = true
                     case "post_processor":
                         postProcessor = try reader.parseValue()
-                    case "decoder" where format == .qwen:
+                    case "decoder" where format.isByteLevel:
                         decoder = try reader.parseValue()
                     case "truncation", "padding":
                         guard try reader.parseValue().isNull else {
@@ -85,14 +106,22 @@ struct TokenizerFile {
             throw TokenizerError.malformed(error.description)
         }
         guard sawModel else { throw TokenizerError.malformed("no model section") }
-        if format == .qwen {
+        if format.isByteLevel {
             guard sawNormalizer, sawPreTokenizer else {
-                throw TokenizerError.malformed("Qwen normalizer and pre_tokenizer are required")
+                throw TokenizerError.malformed("ByteLevel normalizer and pre_tokenizer are required")
             }
-            guard isQwenByteLevel(decoder) else {
+        }
+        if format == .qwen {
+            guard isPlainByteLevel(decoder) else {
                 throw TokenizerError.unsupported("Qwen decoder must use ByteLevel")
             }
             try file.readQwenPostProcessor(postProcessor)
+        } else if format == .tekken {
+            // The ByteLevel decoder maps characters back to bytes whatever its offset and regex flags are.
+            guard decoder["type"]?.stringValue == "ByteLevel" else {
+                throw TokenizerError.unsupported("Tekken decoder must use ByteLevel")
+            }
+            try file.readTekkenPostProcessor(postProcessor)
         } else {
             try file.readPostProcessor(postProcessor)
         }
@@ -117,28 +146,29 @@ struct TokenizerFile {
                 }
                 sawType = true
             case "byte_fallback":
-                let expected = format == .gemma
+                let expected = !format.isByteLevel
                 guard try reader.parseValue().boolValue == expected else {
                     throw TokenizerError.unsupported("model.byte_fallback must be \(expected)")
                 }
             case "ignore_merges":
-                guard try reader.parseValue().boolValue != true else {
+                ignoreMerges = try reader.parseValue().boolValue == true
+                guard !ignoreMerges || format.isByteLevel else {
                     throw TokenizerError.unsupported("model.ignore_merges is not implemented")
                 }
             case "dropout", "continuing_subword_prefix", "end_of_word_suffix":
                 let value = try reader.parseValue()
-                let disabled = key == "dropout" ? value.doubleValue == 0 : format == .qwen && value.stringValue == ""
+                let disabled = key == "dropout" ? value.doubleValue == 0 : format.isByteLevel && value.stringValue == ""
                 guard value.isNull || disabled else {
                     throw TokenizerError.unsupported("model.\(key) must be null")
                 }
             case "unk_token":
                 let value = try reader.parseValue()
-                if format == .qwen, !value.isNull {
-                    throw TokenizerError.unsupported("Qwen model.unk_token must be null")
+                if format.isByteLevel, !value.isNull {
+                    throw TokenizerError.unsupported("ByteLevel model.unk_token must be null")
                 }
                 unknownToken = value.stringValue
             case "vocab":
-                try readVocab(&reader, minimumCapacity: format == .qwen ? 151_643 : 300_000)
+                try readVocab(&reader, minimumCapacity: format.isByteLevel ? 151_643 : 300_000)
             case "merges":
                 try readMerges(&reader, format: format)
                 sawMerges = true
@@ -147,8 +177,8 @@ struct TokenizerFile {
             }
         } while try reader.nextElement(close: UInt8(ascii: "}"))
         guard vocab.count > 0 else { throw TokenizerError.malformed("empty vocab") }
-        if format == .qwen, !sawType || !sawMerges {
-            throw TokenizerError.malformed("Qwen model.type and model.merges are required")
+        if format.isByteLevel, !sawType || !sawMerges {
+            throw TokenizerError.malformed("ByteLevel model.type and model.merges are required")
         }
     }
 
@@ -173,8 +203,8 @@ struct TokenizerFile {
 
     /// Merges as [["a", "b"], ...] (tokenizers >= 0.20) or ["a b", ...] (older files).
     private mutating func readMerges(_ reader: inout JSONReader, format: Format) throws {
-        mergeStorage.reserveCapacity((format == .qwen ? 3 : 8) << 20)
-        mergeOffsets.reserveCapacity(format == .qwen ? 302_775 : 1_100_000)
+        mergeStorage.reserveCapacity((format.isByteLevel ? 3 : 8) << 20)
+        mergeOffsets.reserveCapacity(format.isByteLevel ? 302_775 : 1_100_000)
         try reader.expect(UInt8(ascii: "["))
         if reader.consume(UInt8(ascii: "]")) { return }
         var pair: [UInt8] = []
@@ -213,24 +243,24 @@ struct TokenizerFile {
             for flag in ["lstrip", "rstrip", "single_word", "normalized"] where item[flag]?.boolValue == true {
                 throw TokenizerError.unsupported("added token \(content) with \(flag) = true")
             }
-            if format == .qwen, content.isEmpty || item["special"]?.boolValue == nil {
-                throw TokenizerError.malformed("Qwen added token without content or a special flag")
+            if format.isByteLevel, content.isEmpty || item["special"]?.boolValue == nil {
+                throw TokenizerError.malformed("ByteLevel added token without content or a special flag")
             }
             addedTokens.append(AddedToken(content: Array(content.utf8), id: id32, special: item["special"]?.boolValue == true))
         }
     }
 
-    private static func isQwenByteLevel(_ value: JSONValue) -> Bool {
+    private static func isPlainByteLevel(_ value: JSONValue) -> Bool {
         value["type"]?.stringValue == "ByteLevel" && value["use_regex"]?.boolValue == false
             && value["add_prefix_space"]?.boolValue == false
     }
 
     private mutating func readQwenPostProcessor(_ value: JSONValue) throws {
-        if Self.isQwenByteLevel(value) { return }
+        if Self.isPlainByteLevel(value) { return }
         let eos = "<|endoftext|>"
         guard value["type"]?.stringValue == "Sequence",
             let processors = value["processors"]?.arrayValue, processors.count == 2,
-            Self.isQwenByteLevel(processors[0]), processors[1]["type"]?.stringValue == "TemplateProcessing",
+            Self.isPlainByteLevel(processors[0]), processors[1]["type"]?.stringValue == "TemplateProcessing",
             let single = processors[1]["single"]?.arrayValue, single.count == 2,
             single[0]["Sequence"]?["id"]?.stringValue == "A", single[0]["Sequence"]?["type_id"] == 0,
             single[1]["SpecialToken"]?["id"]?.stringValue == eos, single[1]["SpecialToken"]?["type_id"] == 0,
@@ -241,13 +271,21 @@ struct TokenizerFile {
         suffixIDs = [151643]
     }
 
-    private static func checkQwenPreTokenizer(_ value: JSONValue) throws {
+    /// Template `<s> A </s>`: special added tokens around the sequence.
+    private mutating func readTekkenPostProcessor(_ value: JSONValue) throws {
+        try readPostProcessor(value)
+        for id in prefixIDs + suffixIDs where !addedTokens.contains(where: { $0.id == id && $0.special }) {
+            throw TokenizerError.unsupported("Tekken template id \(id) is not a special added token")
+        }
+    }
+
+    private static func checkByteLevelPreTokenizer(_ value: JSONValue, pattern: String) throws {
         guard value["type"]?.stringValue == "Sequence",
             let stages = value["pretokenizers"]?.arrayValue, stages.count == 2,
             stages[0]["type"]?.stringValue == "Split", stages[0]["behavior"]?.stringValue == "Isolated",
-            stages[0]["invert"]?.boolValue == false, stages[0]["pattern"]?["Regex"]?.stringValue == qwenSplitPattern,
-            isQwenByteLevel(stages[1])
-        else { throw TokenizerError.unsupported("expected the Qwen isolated regex split and ByteLevel mapping") }
+            stages[0]["invert"]?.boolValue == false, stages[0]["pattern"]?["Regex"]?.stringValue == pattern,
+            isPlainByteLevel(stages[1])
+        else { throw TokenizerError.unsupported("expected the isolated regex split and ByteLevel mapping") }
     }
 
     private static func checkNormalizer(_ value: JSONValue) throws {

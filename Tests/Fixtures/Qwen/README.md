@@ -25,5 +25,5 @@ To regenerate from the repository root, use Python 3.12 with
 curl -fL -o /tmp/pplx-tokenizer.json \
   https://huggingface.co/perplexity-ai/pplx-embed-v1-0.6b/resolve/2c4d510dd4a732063c31a0f70193e35067b51fd8/tokenizer.json
 python Tests/Fixtures/Qwen/make_golden.py /tmp/pplx-tokenizer.json
-python scripts/golden/pin_qwen_classes.py
+python scripts/golden/pin_hf_classes.py
 ```

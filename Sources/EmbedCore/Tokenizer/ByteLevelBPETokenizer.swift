@@ -1,43 +1,68 @@
 import Foundation
 
-/// The NFC → Split → ByteLevel BPE tokenizer of pplx-embed-v1-0.6b and Qwen3-Embedding-0.6B.
-public final class QwenTokenizer: TextTokenizer {
+/// Source compatibility for clients of the pplx and Qwen3 tokenizer.
+public typealias QwenTokenizer = ByteLevelBPETokenizer
+
+/// The Split → ByteLevel BPE tokenizers of Hugging Face `tokenizers`: Qwen2's (pplx-embed-v1-0.6b,
+/// Qwen3-Embedding-0.6B) with NFC, and Mistral's Tekken (Mistral-Multimodal-Embed-1B) without normalization.
+public final class ByteLevelBPETokenizer: TextTokenizer {
+    public enum Flavor: Sendable {
+        /// NFC, the Qwen2 split, no template or a trailing `<|endoftext|>`.
+        case qwen
+        /// No normalizer, the Tekken split, `ignore_merges`, the template `<s> A </s>`.
+        case tekken
+    }
+
     private enum Span {
         case ordinary(String)
         case added(Int32)
     }
 
+    private let flavor: Flavor
     private let splitter: NSRegularExpression
     private let byteIDs: [Int32]
     private let merges: PairTable
+    /// Raw-byte vocabulary for `ignore_merges`; nil when every pre-token goes through the merges.
+    private let wholePieces: ByteStringTable?
     private let addedByFirstByte: [[AddedToken]]
     private let addedBytes: [Int32: [UInt8]]
     private let vocabBytes: [[UInt8]]
     private let maxOrdinaryBytes: Int
+    public let prefixIDs: [Int32]
     public let suffixIDs: [Int32]
 
     func checked(for model: ModelID) throws -> Self {
-        guard suffixIDs == (model == .qwen3Embedding ? [151643] : []) else {
+        guard flavor == .qwen, prefixIDs.isEmpty, suffixIDs == (model == .qwen3Embedding ? [151643] : []) else {
             throw TokenizerError.unsupported("tokenizer post-processor does not match " + model.rawValue)
         }
         return self
     }
 
-    public convenience init(contentsOf url: URL) throws {
+    public convenience init(contentsOf url: URL, flavor: Flavor = .qwen) throws {
         let data: Data
         do {
             data = try Data(contentsOf: url, options: .mappedIfSafe)
         } catch {
             throw TokenizerError.unreadable("\(url.path): \(error.localizedDescription)")
         }
-        try self.init(data: data)
+        try self.init(data: data, flavor: flavor)
     }
 
-    public init(data: Data) throws {
-        let parsed = try data.withUnsafeBytes { try TokenizerFile.parse($0, format: .qwen) }
+    /// `flavor` defaults to `.qwen`, the only flavor before Tekken.
+    public init(data: Data, flavor: Flavor = .qwen) throws {
+        let format: TokenizerFile.Format = flavor == .qwen ? .qwen : .tekken
+        let parsed = try data.withUnsafeBytes { try TokenizerFile.parse($0, format: format) }
+        self.flavor = flavor
+        prefixIDs = parsed.prefixIDs
         suffixIDs = parsed.suffixIDs
-        // ICU allows nested sets, including inside a complemented character class.
-        let pattern = TokenizerFile.qwenSplitPattern
+        // HF's Oniguruma classes are pinned. ICU allows nested sets, including inside a complemented class.
+        let pattern = format.splitPattern
+            .replacingOccurrences(of: #"\p{Lu}"#, with: "[\(HFClasses.uppercaseLetter)]")
+            .replacingOccurrences(of: #"\p{Lt}"#, with: "[\(HFClasses.titlecaseLetter)]")
+            .replacingOccurrences(of: #"\p{Lm}"#, with: "[\(HFClasses.modifierLetter)]")
+            .replacingOccurrences(of: #"\p{Lo}"#, with: "[\(HFClasses.otherLetter)]")
+            .replacingOccurrences(of: #"\p{Ll}"#, with: "[\(HFClasses.lowercaseLetter)]")
+            .replacingOccurrences(of: #"\p{M}"#, with: "[\(HFClasses.mark)]")
             .replacingOccurrences(of: #"\p{L}"#, with: "[\(HFClasses.letter)]")
             .replacingOccurrences(of: #"\p{N}"#, with: "[\(HFClasses.number)]")
             .replacingOccurrences(of: #"\s"#, with: "[\(HFClasses.space)]")
@@ -49,7 +74,7 @@ public final class QwenTokenizer: TextTokenizer {
         var addedContents: Set<[UInt8]> = []
         for token in parsed.addedTokens.sorted(by: { $0.content.count > $1.content.count }) {
             guard addedPieces[token.id] == nil, addedContents.insert(token.content).inserted else {
-                throw TokenizerError.malformed("duplicate Qwen added token")
+                throw TokenizerError.malformed("duplicate added token")
             }
             groups[Int(token.content[0])].append(token)
             addedPieces[token.id] = token.content
@@ -98,6 +123,16 @@ public final class QwenTokenizer: TextTokenizer {
         }
         vocabBytes = bytesByID
         maxOrdinaryBytes = maxBytes
+        if parsed.ignoreMerges {
+            // ByteLevel is a bijection, so the raw bytes of distinct entries are distinct.
+            var whole = ByteStringTable(minimumCapacity: vocab.count)
+            for (id, bytes) in bytesByID.enumerated() where !bytes.isEmpty {
+                bytes.withUnsafeBytes { _ = whole.insert($0, value: Int32(id)) }
+            }
+            wholePieces = whole
+        } else {
+            wholePieces = nil
+        }
 
         var table = PairTable(minimumCapacity: parsed.mergeCount)
         var joined: [UInt8] = []
@@ -128,12 +163,11 @@ public final class QwenTokenizer: TextTokenizer {
             append(span, to: &ids, scratch: &scratch)
             return true
         }
-        if addSpecial { ids += suffixIDs }
-        return ids
+        return addSpecial ? prefixIDs + ids + suffixIDs : ids
     }
 
     public func pieceBytes(_ id: Int32) -> [UInt8]? {
-        // The pinned model has one added ID that is also a ByteLevel vocabulary entry.
+        // Added IDs can also be ByteLevel vocabulary entries (one in Qwen, all 1,000 in Tekken).
         if id >= 0, Int(id) < vocabBytes.count, !vocabBytes[Int(id)].isEmpty {
             return vocabBytes[Int(id)]
         }
@@ -144,9 +178,11 @@ public final class QwenTokenizer: TextTokenizer {
         encodeForEmbedding(text, limit: limit, truncate: false)
     }
 
+    /// The template tokens always stay; truncation clips the body.
     public func encodeForEmbedding(_ text: String, limit: Int, truncate: Bool) -> BoundedTokenization {
-        guard limit >= suffixIDs.count else { return .tooLong(atLeast: suffixIDs.count) }
-        let bodyLimit = limit - suffixIDs.count
+        let specialCount = prefixIDs.count + suffixIDs.count
+        guard limit >= specialCount else { return .tooLong(atLeast: specialCount) }
+        let bodyLimit = limit - specialCount
         let stopAt = bodyLimit == Int.max ? Int.max : bodyLimit + 1
         var scratch = BPEScratch()
         var ids: [Int32] = []
@@ -164,10 +200,10 @@ public final class QwenTokenizer: TextTokenizer {
             exceedsLimit = ids.count > bodyLimit
             return !exceedsLimit
         }
-        guard exceedsLimit else { return .ids(ids + suffixIDs) }
+        guard exceedsLimit else { return .ids(prefixIDs + ids + suffixIDs) }
         guard truncate, limit > 0 else { return .tooLong(atLeast: limit + 1) }
         ids.removeLast()
-        return .clipped(ids + suffixIDs)
+        return .clipped(prefixIDs + ids + suffixIDs)
     }
 
     /// Visits spans until the input ends or the consumer returns false.
@@ -177,7 +213,7 @@ public final class QwenTokenizer: TextTokenizer {
             func ordinary(_ range: Range<Int>) -> Bool {
                 guard !range.isEmpty else { return true }
                 let raw = String(decoding: bytes[range], as: UTF8.self)
-                if bytes[range].allSatisfy({ $0 < 128 }) {
+                if flavor == .tekken || bytes[range].allSatisfy({ $0 < 128 }) {
                     return consume(.ordinary(raw))
                 }
                 // HF unicode-normalization-alignments 0.1.12 uses Unicode 9. Later
@@ -213,6 +249,12 @@ public final class QwenTokenizer: TextTokenizer {
             ids.append(id)
         case .ordinary(let text):
             visitSplits(in: text) { piece in
+                // HF BPE ignore_merges: a pre-token that is a vocabulary entry is one token.
+                var piece = piece
+                if let wholePieces, let id = piece.withUTF8({ wholePieces.lookup(UnsafeRawBufferPointer($0)) }) {
+                    ids.append(id)
+                    return ids.count < stopAt
+                }
                 scratch.reset()
                 for byte in piece.utf8 { scratch.append(byteIDs[Int(byte)]) }
                 scratch.mergeAll(merges)
@@ -229,22 +271,29 @@ public final class QwenTokenizer: TextTokenizer {
         }
     }
 
+    /// HF's Isolated split: every match and every gap between matches is a piece. Both patterns match
+    /// every scalar, so there are no gaps in practice.
     private func visitSplits(in text: String, _ consume: (String) -> Bool) {
         // NSString slices can bisect a grapheme at the regex's scalar boundary.
         let source = text as NSString
         var offset = 0
-        var stopped = false
         withoutActuallyEscaping(consume) { consume in
+            func emit(upTo end: Int) -> Bool {
+                guard end > offset else { return true }
+                let range = NSRange(location: offset, length: end - offset)
+                offset = end
+                return consume(source.substring(with: range))
+            }
+            var stopped = false
             splitter.enumerateMatches(in: text, range: NSRange(location: 0, length: source.length)) { match, _, stop in
                 guard let match else { return }
-                precondition(match.range.location == offset && match.range.length > 0)
-                offset = NSMaxRange(match.range)
-                if !consume(source.substring(with: match.range)) {
+                precondition(match.range.length > 0)
+                if !emit(upTo: match.range.location) || !emit(upTo: NSMaxRange(match.range)) {
                     stopped = true
                     stop.pointee = true
                 }
             }
+            if !stopped { _ = emit(upTo: source.length) }
         }
-        precondition(stopped || offset == source.length)
     }
 }
