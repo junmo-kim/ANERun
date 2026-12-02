@@ -1,23 +1,24 @@
 ---
 name: anerun
 description: >
-  Local text and image embeddings on the Apple Neural Engine (ANERun, macOS).
-  Embed with EmbeddingGemma 2 or text-only pplx-embed-v1-0.6b, qwen3-embedding-0.6b or mistral-multimodal-embed
-  (texts up to 131,072 tokens), compare two inputs by cosine
+  Local text, image and video embeddings on the Apple Neural Engine (ANERun, macOS).
+  Embed with EmbeddingGemma 2 (text and images), mistral-multimodal-embed (texts up to 131,072 tokens, images
+  and 16-frame videos in one space) or text-only pplx-embed-v1-0.6b or qwen3-embedding-0.6b, compare two inputs by cosine
   similarity, count tokens, or run an OpenAI-compatible /v1/embeddings server, without a cloud API and
   without using the GPU. Reach for this when an agent needs semantic search, deduplication, clustering or
   retrieval over local data, needs to embed a query and documents consistently, or needs to check how
   similar two texts or a text and an image are. Triggers: embed text, embedding vector, semantic
   similarity, cosine similarity, vector search, RAG embeddings, OpenAI embeddings endpoint locally,
-  image embedding, text-to-image search, token count for EmbeddingGemma. Apple Silicon + macOS 15+.
+  image embedding, video embedding, text-to-image or text-to-video search, token count for EmbeddingGemma. Apple Silicon + macOS 15+.
 user_invocable: true
 ---
 
 # anerun
 
-`anerun` embeds texts and images on the Neural Engine. Put the binary on your `PATH` (README → Install)
+`anerun` embeds texts, images and videos on the Neural Engine. Put the binary on your `PATH` (README → Install)
 and install a model once with `anerun models install --model ID`. Select `embeddinggemma-2` for
-text and images, or `pplx-embed-v1-0.6b`, `qwen3-embedding-0.6b` or `mistral-multimodal-embed` (installed with `--from DIR`, up to 131,072 tokens) for text. Pass `--model ID`, set `ANERUN_MODEL=ID`, or
+text and images, `mistral-multimodal-embed` (installed with `--from DIR`) for texts up to 131,072 tokens, images and
+videos, or `pplx-embed-v1-0.6b` or `qwen3-embedding-0.6b` for text. Pass `--model ID`, set `ANERUN_MODEL=ID`, or
 use `--model-dir DIR` for a local package. The commands below assume you set `ANERUN_MODEL`.
 Output is YAML by default. Add
 `--format json` to parse. Errors go to stderr as `error` / `reason` / `detail` / `hint` with an exit code.
@@ -30,7 +31,8 @@ Output is YAML by default. Add
 | Embed a search query | `anerun embed --prompt query "<query>"` |
 | Embed documents for an index | `anerun embed --prompt document "<doc>" ...` or JSONL: `anerun embed --stdin --prompt document < docs.jsonl` |
 | Embed an image | `anerun embed --image <path>` |
-| Similarity of two inputs | `anerun similarity "<a>" "<b>"` (`--image-a` / `--image-b` for images) |
+| Embed a video (mistral-multimodal-embed) | `anerun embed --video <path>` |
+| Similarity of two inputs | `anerun similarity "<a>" "<b>"` (`--image-a` / `--image-b` for images, `--video-a` / `--video-b` for videos) |
 | Count tokens before sending | `anerun tokenize "<text>"` |
 | Many calls / a long session | keep `anerun serve` (HTTP) or `anerun mcp` (stdio) running |
 
@@ -47,7 +49,9 @@ Output is YAML by default. Add
 - Compare vectors from the same model and dimensions. EmbeddingGemma 2 returns normalized vectors.
   pplx returns signed int8 coordinates in numeric arrays or base64 Float32. Use cosine similarity for pplx.
 - A one-off command loads the model each time. For loops, use `serve` or `mcp`.
-- EmbeddingGemma 2 resizes images to its configured budget of up to 280 soft tokens.
+- EmbeddingGemma 2 resizes images to its configured budget of up to 280 soft tokens. mistral-multimodal-embed
+  resizes the longer side to 448 px and samples 16 frames of a video at 224 px (MP4 or MOV, up to `--max-video`
+  MiB, 48 by default). A request holds texts, images or videos, not a mix.
 
 ## HTTP (anerun serve, default http://127.0.0.1:18180)
 
@@ -56,6 +60,7 @@ curl -s localhost:18180/v1/embeddings -H 'Content-Type: application/json' \
   -d '{"input": ["first", "second"], "input_type": "document", "dimensions": 256}'
 curl -s -X QUERY 'localhost:18180/embed_text?input_type=query&format=json' -H 'Content-Type: text/plain' --data-binary 'my query'
 curl -s -X QUERY 'localhost:18180/embed_image?format=json' -H 'Content-Type: image/jpeg' --data-binary @photo.jpg
+curl -s -X QUERY 'localhost:18180/embed_video?format=json' -H 'Content-Type: video/mp4' --data-binary @clip.mp4
 ```
 
 `GET /health` is 503 while the model loads (the first start after install or a macOS update compiles for
@@ -65,6 +70,7 @@ functions failed the self-test: `max_context_length` there is the text limit tha
 ## MCP
 
 `anerun mcp` (stdio) exposes `embed_text` (`text` or `texts`, `input_type`, `dimensions`,
-`encoding_format`), `embed_image` (`data` base64, `images`, or a local `path`), and `similarity`
-(`a`/`b` texts or `a_image`/`b_image`/`a_path`/`b_path`). Failures come back as `isError` results with a
+`encoding_format`), `embed_image` (`data` base64, `images`, or a local `path`), `embed_video`
+(mistral-multimodal-embed: `data` base64, `videos`, or a local `path`), and `similarity`
+(`a`/`b` texts or `a_image`/`b_image`/`a_path`/`b_path`, and `a_video`/`b_video`/`a_video_path`/`b_video_path`). Failures come back as `isError` results with a
 structured reason; fix the input as the `reason` says rather than retrying unchanged.

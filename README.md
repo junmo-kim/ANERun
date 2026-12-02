@@ -11,7 +11,7 @@ Run local embeddings and decisions on Apple silicon with one Swift executable. E
 | [embeddinggemma-2](https://huggingface.co/junmo-k/embeddinggemma-2-ane) | Text and images | 8,192 tokens | 768 normalized values, or normalized prefixes of 512, 256 or 128 |
 | [pplx-embed-v1-0.6b](https://huggingface.co/junmo-k/pplx-embed-v1-0.6b-ane) | Text | 32,768 tokens | 1,024 signed int8 values, with prefixes of 1–1,024 |
 | [qwen3-embedding-0.6b](https://huggingface.co/junmo-k/qwen3-embedding-0.6b-ane) | Text | 32,768 tokens including EOS | Normalized float vector, 32–1,024 dimensions (default 1,024) |
-| mistral-multimodal-embed (text tower; install with `--from DIR`) | Text | 131,072 tokens including `<s>` and `</s>` | 1,024 normalized float values |
+| mistral-multimodal-embed (install with `--from DIR`) | Text, images and videos (16 frames) in one space | 131,072 tokens including `<s>` and `</s>` | 1,024 normalized float values |
 
 Each server process serves one model. Select it with `--model ID` or point to a verified local package with `--model-dir DIR`. For a v0.1.1 configuration, add `--model embeddinggemma-2` or set `ANERUN_MODEL=embeddinggemma-2` to keep using its existing package. Keep each index and its queries on the same model and dimensions.
 
@@ -76,13 +76,14 @@ With [llama-swap's matrix router](https://github.com/mostlygeek/llama-swap/blob/
 
 ## Choosing an embedding model for your memory budget
 
-There are two separate costs: **running the model** on your Mac and **storing its vectors** in your search index. All three models ran on a 16 GB M4 Mac mini. The measurements below cover different workloads, so they establish neither a minimum RAM requirement nor a ranking of total memory use.
+There are two separate costs: **running the model** on your Mac and **storing its vectors** in your search index. All four models ran on a 16 GB M4 Mac mini. The measurements below cover different workloads, so they establish neither a minimum RAM requirement nor a ranking of total memory use.
 
 | Model | When to choose it | Measured M4 process memory | Raw storage per vector at full width |
 |---|---|---|---:|
 | EmbeddingGemma 2 | Search text and images in the same index. Text context tops out at 8,192 tokens. | 140–270 MB **idle**, with the default 2,048-token cap | 3 KiB (768 × float32) |
 | PPLX | Index text up to 32K tokens and keep all 1,024 coordinates in a store that supports signed int8. | **2.24 GiB peak footprint** across loading and inference in the 32K suite | 1 KiB (1,024 × int8) |
 | Qwen3 | Search text up to 32K tokens with an instruction on the query. Choose 32–1,024 float dimensions to fit your index. | **81 MiB sampled peak footprint** with a 64-token cap and short text, **1.98 GiB** in the 32K run | 4 KiB (1,024 × float32), or 128 B at 32 dimensions |
+| Mistral-Multimodal-Embed | Search texts, photos and short videos in one index, or text up to 131K tokens. | 173–226 MiB after load and warm-up with the default 2,048-token cap (**404 MiB peak** with images and videos), 1.1–1.2 GiB at an 8,192-token cap | 4 KiB (1,024 × float32) |
 
 **Leave room for ANE buffers.** Process footprint alone misses memory that macOS wires for the accelerator. In a mixed PPLX run on the M4, **system-wide** wired memory peaked at 8.69 GiB and fell to 2.46 GiB after 12 seconds idle. The Qwen3 run recorded process memory only. For EmbeddingGemma 2, a separate **M5 Ultra** measurement at the default cap isolated the ANE buffers: 5.25 GB wired during startup self-tests, 266 MB during a short query and zero wired when idle. These readings have different scopes and should be read separately. [Memory measurements](docs/PERFORMANCE.md)
 
@@ -155,6 +156,36 @@ anerun embed --model embeddinggemma-2 --image photo.jpg --dimensions 256
 
 `embed` (including JSONL input) and `similarity` truncate text to the model's configured context limit by default. Use `--no-truncate` to reject overlong text with `context_length_exceeded` (exit 65). An embedding row carries `"truncated": true` only when its text was clipped. A similarity result includes `truncated_indices` when clipping occurs, with `0` for the first operand and `1` for the second. `tokenize` shows the full token sequence.
 
+### Mistral-Multimodal-Embed: text, images and videos
+
+[Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) puts texts, images and short videos into one 1,024-dimensional space, so a text query can rank photos and clips. Build the package with [`tools/convert`](tools/convert/README.md#mistral-multimodal-embed-1b-text) and install it from that directory:
+
+```sh
+anerun models install --model mistral-multimodal-embed --from DIR
+anerun embed --model mistral-multimodal-embed "a dog catching a frisbee on the beach"
+anerun embed --model mistral-multimodal-embed --image photo.jpg
+anerun embed --model mistral-multimodal-embed --video clip.mp4
+anerun similarity --model mistral-multimodal-embed "a dog on the beach" --video-b clip.mp4
+```
+
+Each of these commands loads and self-tests only the functions its inputs need (the text size, the image bucket, or the frame and temporal functions), in the same process that answers: with the compile cache warm, `embed` took 0.5 s for a text, 0.7 s for an image and 2.0 s for a 16-frame video on the M4, wall time end to end. For repeated use keep `anerun serve` or `anerun mcp` running, which load once and also run the warm-up; MCP over stdio accepts a file `path` for `embed_video` and `embed_image` as well as base64 data.
+
+Over HTTP, images use the same items as EmbeddingGemma 2 and a video is one `video_url` item with a data URL:
+
+```sh
+printf '{"input":[{"content":[{"type":"video_url","video_url":{"url":"data:video/mp4;base64,%s"}}]}]}' "$(base64 -i clip.mp4)" |
+  curl -s http://127.0.0.1:18180/v1/embeddings -H 'Content-Type: application/json' --data-binary @-
+curl -s -X QUERY 'http://127.0.0.1:18180/embed_video?format=json' -H 'Content-Type: video/mp4' --data-binary @clip.mp4
+```
+
+An image is resized as the publisher's default transform does (longer side 448 px, aspect ratio kept, each side rounded up to a multiple of 28, OpenCV's `INTER_AREA`, reproduced bit for bit). A video gives one vector of 16 evenly spaced frames at 224 px through the model's temporal encoder; it is decoded with AVFoundation (MP4 or MOV, as the platform's decoders allow) and limited to `--max-video` (48 MiB by default; as base64 in JSON that is 64 MiB, within the default `--max-body` of 72 MiB, so raise `--max-body` with it). A request holds texts, images or videos, not a mix. Known differences from the publisher's Python example:
+
+- **EXIF orientation is applied** to images, as for EmbeddingGemma 2. The publisher's quick-start opens images with PIL without `exif_transpose`, so a photo with an orientation tag gives a different vector there.
+- **Video colours are within one level of OpenCV's** (FFmpeg's) frames, not equal to them: on seven test clips the end-to-end cosine to the publisher's FP32 vectors was 0.9973 or higher, and 0.99993 or higher on identical decoded frames.
+- **Single-colour images are ill-conditioned in the model**: their patches differ only by position, so FP16 rounding moves the vector (cosine 0.987 and 0.999 on two such images; the publisher's own bfloat16 gives 0.941 and 0.989).
+
+The Neural Engine keeps only some recently used functions ready. After loading, `serve` and `models warm` leave the text functions warm; the first image of each size, the first video and the first text after many other calls took 0.1–0.7 s longer on an M4 while they were made ready again, and then ran at their warm latency ([details](docs/PERFORMANCE.md#mistral-multimodal-embed-images-and-videos-on-apple-m4)).
+
 For pplx, use `anerun serve --model pplx-embed-v1-0.6b --max-tokens 32768` after installing that model. The 32K path runs attention in tiles and can give short queries time between predictions. Allow several minutes for a full-length request on an M4. One-off commands load and self-test the model each time. For regular use keep `serve` or `mcp` running.
 
 ### Semantic search playground
@@ -167,7 +198,7 @@ Run `anerun playground --model qwen3-embedding-0.6b` after installing the model.
 { "mcpServers": { "anerun": { "command": "anerun", "args": ["mcp", "--model", "embeddinggemma-2"] } } }
 ```
 
-Tools include `embed_text` and `similarity` for embedding models and `embed_image` for EmbeddingGemma 2. The text tools expose the context limit in `_meta["aneembed/max_context_length"]` in `tools/list`. They truncate overlong text by default and report clipping with the same fields as the CLI. Pass `"truncate": false` in the tool arguments to reject overlong text.
+Tools include `embed_text` and `similarity` for embedding models, `embed_image` for EmbeddingGemma 2 and Mistral-Multimodal-Embed, and `embed_video` (`data` base64, `videos`, or a local `path` over stdio) for Mistral-Multimodal-Embed, whose `similarity` also takes `a_video` / `b_video` (base64) or `a_video_path` / `b_video_path` (stdio). The text tools expose the context limit in `_meta["aneembed/max_context_length"]` in `tools/list`. They truncate overlong text by default and report clipping with the same fields as the CLI. Pass `"truncate": false` in the tool arguments to reject overlong text.
 
 The same tools are reachable over HTTP as `POST /mcp` and as one-shot `QUERY /{tool}?<options>`. For a strict `QUERY` call, use `?truncate=false` or put `"truncate": false` in the JSON arguments body. Over stdio a message (one line) is limited to `--max-body`: a longer one is skipped and answered with a `-32600` error (`id` null). At most 16 messages are handled at once; further input is not read until one finishes. `embed --stdin` and `tokenize --stdin` stop with `line_too_long` (exit 65) at a line over `--max-body`. `embed_image` checks the number of images before decoding any of them, and each image's size before decoding it.
 
@@ -175,25 +206,25 @@ The same tools are reachable over HTTP as `POST /mcp` and as one-shot `QUERY /{t
 
 | Endpoint | |
 |---|---|
-| `POST /v1/embeddings` | OpenAI-compatible. `input`: string, list of strings, or (EmbeddingGemma 2 only) a list of llama-server image items `{"content": [{"type": "image_url", "image_url": {"url": "data:image/...;base64,..."}}]}` (texts and images are not mixed in one request) |
-| `GET /v1/models` | OpenAI's model object (`id`, `object`, `created`, `owned_by`) plus `max_context_length`, `max_image_tokens`, `dimensions`, `image_preprocessing` |
+| `POST /v1/embeddings` | OpenAI-compatible. `input`: string, list of strings, or (EmbeddingGemma 2 and Mistral-Multimodal-Embed) a list of llama-server image items `{"content": [{"type": "image_url", "image_url": {"url": "data:image/...;base64,..."}}]}`, or (Mistral-Multimodal-Embed) a list of video items `{"content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,..."}}]}`, one video per item, data URLs only (texts, images and videos are not mixed in one request) |
+| `GET /v1/models` | OpenAI's model object (`id`, `object`, `created`, `owned_by`) plus `max_context_length`, `max_image_tokens`, `dimensions`, `image_preprocessing`; Mistral-Multimodal-Embed adds `video` (served or not), `video_frames` (16), `max_videos` and `max_video_bytes` |
 | `GET /health` | `200` ready: `{"status": "ok"}`, or `{"status": "degraded", "not_served": [...], "max_context_length", "max_image_tokens"}` when loaded functions failed the self-test (or `"selftest": "skipped"` under `--selftest skip`); `503` while loading (the first start compiles for the Neural Engine) or after a load failure |
 | `POST /tokenize` | llama-server's: `{"content": "..."}` → `{"tokens": [ids]}` |
 | `POST /detokenize` | llama-server's: `{"tokens": [ids]}` → `{"content": "..."}` |
 | `POST /mcp` | MCP JSON-RPC, one message per request |
-| `QUERY /{tool}` | `embed_text` (UTF-8 body), `embed_image` (image body), `similarity` (JSON body); YAML by default, `?format=json` |
+| `QUERY /{tool}` | `embed_text` (UTF-8 body), `embed_image` (image body), `embed_video` (video body), `similarity` (JSON body); YAML by default, `?format=json` |
 
 Request fields of `/v1/embeddings`:
 
 - `encoding_format` is `float` (a JSON numeric array) or `base64` (little-endian Float32 bytes for all three models). With pplx the numeric values are signed int8 coordinates in either encoding.
 - `dimensions` defaults to the model's full output width. EmbeddingGemma 2 and Qwen3 normalize the selected prefix. pplx takes the prefix of the mean-pooled vector, applies `tanh`, scales by 127 and rounds to signed int8 codes. Use cosine similarity to compare quantized vectors.
-- `input_type` accepts `query` and `document`. EmbeddingGemma 2 adds the corresponding prompt prefix. PPLX embeds the provided text as-is in either mode. Qwen3 adds its retrieval instruction to queries and uses document text as supplied. Mistral-Multimodal-Embed embeds the text as given, as its model card does. For a custom Qwen3 instruction, pass the full `Instruct: …\nQuery:…` text and omit `input_type`. Images require EmbeddingGemma 2.
+- `input_type` accepts `query` and `document`. EmbeddingGemma 2 adds the corresponding prompt prefix. PPLX embeds the provided text as-is in either mode. Qwen3 adds its retrieval instruction to queries and uses document text as supplied. Mistral-Multimodal-Embed embeds the text as given, as its model card does. For a custom Qwen3 instruction, pass the full `Instruct: …\nQuery:…` text and omit `input_type`. Images require EmbeddingGemma 2 or Mistral-Multimodal-Embed, videos Mistral-Multimodal-Embed.
 - `truncate` defaults to `true` for text. Clipped response items carry `"truncated": true`. Send `false` to reject text over the configured context limit with `400 context_length_exceeded`.
 - The response names the server's selected model or its `--model-name` alias. The request's `model` and `user` fields are accepted and ignored.
 
 `usage.prompt_tokens_per_second` reports effective input throughput. It divides the tokens actually used across the batch by elapsed processing time, including tokenization or image preparation, scheduling and inference. The timer starts after HTTP parsing and ends before JSON serialization. llama-swap v273 reads this oMLX-compatible field for `/v1/embeddings`.
 
-`usage.prompt_tokens` counts the model tokens used. EmbeddingGemma 2 includes `<bos>` and `<eos>` for text and counts an image as its soft tokens plus four. PPLX has no automatic boundary tokens. Qwen3 counts the appended EOS token and any query instruction. Mistral-Multimodal-Embed counts `<s>` and `</s>`. Errors use OpenAI's shape, `{"error": {"message", "type", "param", "code"}}`. Server-side failures carry a stable code and a generic message, with details in the server log. Invalid UTF-8 in JSON bodies receives `400 invalid_json`; raw `QUERY /embed_text` receives `400 invalid_utf8`.
+`usage.prompt_tokens` counts the model tokens used. EmbeddingGemma 2 includes `<bos>` and `<eos>` for text and counts an image as its soft tokens plus four. PPLX has no automatic boundary tokens. Qwen3 counts the appended EOS token and any query instruction. Mistral-Multimodal-Embed counts `<s>` and `</s>`, an image as its merged 28 × 28 px tokens (16–256) and a video as those of its 16 frames. Errors use OpenAI's shape, `{"error": {"message", "type", "param", "code"}}`. Server-side failures carry a stable code and a generic message, with details in the server log. Invalid UTF-8 in JSON bodies receives `400 invalid_json`; raw `QUERY /embed_text` receives `400 invalid_utf8`.
 
 `/tokenize` and `/detokenize` use the selected model's vocabulary. For pplx, `add_special` has no effect and `parse_special` controls recognition of the tokenizer's special tokens. `/tokenize` accepts at most 1 MiB of text, counts beyond the embedding limit and can return token pieces via `with_pieces`. `/detokenize` decodes the IDs back to text, including special tokens, and replaces invalid UTF-8 with U+FFFD. The response is capped at 1 MiB plus any boundary token bytes. Content over these limits receives `413 content_too_long`.
 
@@ -218,7 +249,8 @@ Every option has a flag and an environment variable. Precedence is flag, then `A
 | `--model-name` | `ANERUN_MODEL_NAME` | selected model ID | response alias |
 | `--max-body` | `ANERUN_MAX_BODY` | `72` (MiB) | 8 image data URLs of up to 8 MiB plus JSON; also what all connections together may buffer of bodies over 1 MiB ([memory](docs/PERFORMANCE.md#memory)) |
 | `--max-connections` | `ANERUN_MAX_CONNECTIONS` | `64` | open HTTP connections; more are answered `503 too_many_connections` (`Retry-After: 1`) and closed |
-| `--max-inputs` / `--max-images` | `ANERUN_MAX_INPUTS` / `ANERUN_MAX_IMAGES` | `2048` / `8` | per request |
+| `--max-inputs` / `--max-images` | `ANERUN_MAX_INPUTS` / `ANERUN_MAX_IMAGES` | `2048` / `8` | per request (`--max-images` also counts video items) |
+| `--max-video` | `ANERUN_MAX_VIDEO` | `48` (MiB) | one video's size (Mistral-Multimodal-Embed). Base64 in JSON adds a third, so keep `--max-body` above 4/3 of it; `serve` logs a note when it is not |
 | `--query-concurrency` / `--image-concurrency` / `--long-concurrency` | `ANERUN_*_CONCURRENCY` | `8` / `2` / `2` | separate lanes so long documents and images cannot hold short queries back; `--long-concurrency` also bounds concurrent `/tokenize` and `/detokenize` requests |
 | `--runtime` | `ANERUN_RUNTIME` | `coreml` | `fake` runs without a model, for testing integrations |
 | `--selftest` | `ANERUN_SELFTEST` | `require` | `skip` serves every function without the [self-test](#self-test): **unsafe**, a miscompiled function returns wrong vectors without an error |
@@ -238,6 +270,7 @@ Every option has a flag and an environment variable. Precedence is flag, then `A
 | EmbeddingGemma 2 | 5.1 ms at 32 tokens (warm median, in process) | 1.46 s at 8,192 tokens (warm median) |
 | PPLX | 16.5 ms at 32 tokens (HTTP p50, short requests alone) | 165.79–184.06 s at 32,768 tokens (warm inference, three inputs) |
 | Qwen3 | 15.1–20.3 ms at 3–32 tokens (HTTP) | 172.96 s at 32,768 tokens (one HTTP request) |
+| Mistral-Multimodal-Embed | 19 ms at 9 tokens (warm median, in process); an image 40–218 ms and a 16-frame video 0.80–0.87 s, decoding included | 5.1 s at 8,192 tokens, 44.5 s at 32,768 and 558 s at 131,072 tokens (one call each) |
 
 The [benchmark details](docs/PERFORMANCE.md) give the input sets, timing boundaries and memory measurements.
 
@@ -319,7 +352,7 @@ Each model ships as portable Core ML source. ANERun compiles the selected packag
 
 **Qwen3** uses causal attention and pools the last token (EOS). A packed function handles inputs up to 64 tokens. Longer inputs use per-layer functions and tiled attention. ANERun normalizes the requested output dimensions.
 
-**Mistral-Multimodal-Embed** (text tower of Mistral-Multimodal-Embed-1B) uses causal attention, pools the first `</s>` and projects to 1,024 values. Whole-tower functions of 64, 256, 512, 1,024 and 2,048 rows pack several texts per call, chosen by the same cost planner as EmbeddingGemma 2. Longer inputs run 2,048-row tiles through per-layer functions and attend to keys in fixed windows of 2,048 or 8,192 keys; the host merges the windows in FP32, so the text length is bounded only by `--max-tokens` (up to 131,072). The host also applies each layer's input RMSNorm, the final norm and the projection in FP32.
+**Mistral-Multimodal-Embed** uses causal attention for text, pools the first `</s>` and projects to 1,024 values. Whole-tower functions of 64, 256, 512, 1,024 and 2,048 rows pack several texts per call, chosen by the same cost planner as EmbeddingGemma 2. Longer inputs run 2,048-row tiles through per-layer functions and attend to keys in fixed windows of 2,048 or 8,192 keys; the host merges the windows in FP32, so the text length is bounded only by `--max-tokens` (up to 131,072). The host also applies each layer's input RMSNorm, the final norm and the projection in FP32. Images and videos run in a second package, `ClipstralVision`, installed beside the text one: image functions of 256, 512, 768 and 1,024 patches with padding masks and the image's own RoPE tables as inputs, so one function serves every aspect ratio, and for videos one function for the vision tower of all 16 frames and one for the temporal encoder. Both packages have their own load-time self-test.
 
 ### EmbeddingGemma 2 text and vision graphs
 
@@ -338,7 +371,8 @@ These checks measure cosine similarity between ANERun outputs and vectors from t
 | EmbeddingGemma 2 | Original FP32, 14 long texts of 4,097–8,192 tokens on M4 | 0.999993 minimum |
 | PPLX | Original FP32 with the publisher's int8 output quantizer, 22 inputs on M4 | 0.998850 minimum |
 | Qwen3 | Original FP32, six short inputs on M4 and one 32,768-token input | 0.999802 minimum on short inputs, 0.999897 at full context |
-| Mistral-Multimodal-Embed | Original FP32, 30 single inputs of 7–131,072 tokens and a batch of 32 300-token texts on M4 | 0.9999914 minimum, 0.9999992 at 131,072 tokens |
+| Mistral-Multimodal-Embed | Original FP32, 30 single inputs of 7–131,072 tokens and a batch of 32 300-token texts on M4 | 0.9999914 minimum (the batch), 0.9999943 for single texts, 0.9999993 at 131,072 tokens |
+| Mistral-Multimodal-Embed images and videos | Original FP32 with the publisher's transform and OpenCV video reader, 20 images and 7 videos on M4 | 0.99991 minimum for images, 0.9973 for videos end to end (0.99993 on identical frames) |
 
 The [M4 measurements](docs/PERFORMANCE.md) include model-specific input lengths and the packaged v0.2.0 checks.
 

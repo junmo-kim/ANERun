@@ -134,24 +134,25 @@ vector with the original model in FP32 (its own modeling code on the CPU) on
 the same token IDs, including `<s>` and `</s>`. English inputs come from
 technical documentation, Korean inputs from notes; four short natural queries
 were tokenized by the model's tokenizer. Times are warm calls through the
-runtime after load (median of the repeats after the first; one call for 65,536
-and 131,072 tokens).
+runtime after load and warm-up (median of the repeats after the first; one call
+for 32,768 tokens and longer). All rows but 65,536 tokens were measured with
+the integrated text and vision package of the image and video section below.
 
 | Input | Tokens | Route | Warm time | Cosine vs. original FP32 |
 |---|---:|---|---:|---:|
-| Four queries, two 16-token texts | 7–16 | `embed_64` | 18–24 ms | 0.9999974 minimum |
-| English and Korean | 100 | `embed_256` | 48–50 ms | 0.9999973 minimum |
-| English and Korean | 256 | `embed_256` | 49 ms | 0.9999970 minimum |
-| English and Korean | 500–512 | `embed_512` | 0.10–0.11 s | 0.9999961 minimum |
-| English and Korean | 1,000–1,024 | `embed_1024` | 0.25–0.27 s | 0.9999964 minimum |
-| English and Korean | 2,000–2,048 | `embed_2048` | 0.63–0.70 s | 0.9999943 minimum |
-| 32 texts of 300 tokens, one request | 9,600 | 11 × `embed_1024` | 2.86 s | 0.9999914 minimum |
-| English and Korean | 4,000 | two tiles, 41 windows | 2.2 s | 0.9999985 minimum |
-| English and Korean | 8,000 | four tiles, 92 windows | 4.96–5.6 s | 0.9999955 minimum |
-| English and Korean | 16,000 | eight tiles, 236 windows | 13.95–15.7 s | 0.9999973 minimum |
-| Korean prefix (timing only) | 32,768 | 16 tiles, 680 windows | 43.06 s | |
+| Four queries, two 16-token texts | 7–16 | `embed_64` | 17–19 ms | 0.9999974 minimum |
+| English and Korean | 100 | `embed_256` | 46–48 ms | 0.9999973 minimum |
+| English and Korean | 256 | `embed_256` | 46–48 ms | 0.9999970 minimum |
+| English and Korean | 500–512 | `embed_512` | 0.094–0.10 s | 0.9999961 minimum |
+| English and Korean | 1,000–1,024 | `embed_1024` | 0.24–0.26 s | 0.9999964 minimum |
+| English and Korean | 2,000–2,048 | `embed_2048` | 0.58–0.61 s | 0.9999943 minimum |
+| 32 texts of 300 tokens, one request | 9,600 | 11 × `embed_1024` | 2.59–2.60 s | 0.9999914 minimum |
+| English and Korean | 4,000 | two tiles, 41 windows | 2.1–2.4 s | 0.9999985 minimum |
+| English and Korean | 8,000 | four tiles, 92 windows | 4.62–4.95 s | 0.9999967 minimum |
+| English and Korean | 16,000 | eight tiles, 236 windows | 13.34–13.69 s | 0.9999973 minimum |
+| Korean (prefix of the 131,072-token text) | 32,768 | 16 tiles, 680 windows | 44.48 s | 0.9999990 |
 | English | 65,536 | 32 tiles, 2,192 windows | 152.7 s | 0.9999989 |
-| Korean | 131,072 | 64 tiles, 7,712 windows | 575.27 s | 0.9999992 |
+| Korean | 131,072 | 64 tiles, 7,712 windows | 557.72 s | 0.9999993 |
 
 Before the packed functions, every text of 65–2,048 tokens ran one 2,048-row
 tile of the tiled path. Measured on the same package with the tiled path
@@ -175,15 +176,18 @@ compiled copy and the token table. Loading at the default 2,048-token cap took
 99 s with a cold Neural Engine compile and under 3 s once compiled (a whole
 `anerun embed` invocation); at 131,072 tokens a cold load took 153 s.
 
-At 131,072 tokens the window calls took 526.9 s, pre and post 24.9 s and the
-host (FP32 norms, rotary, window merges, residual) 21.8 s. Attention cost grows
+At 131,072 tokens the window calls took 513.3 s, pre and post 24.2 s and the
+host (FP32 norms, rotary, window merges, residual) 17.6 s. Attention cost grows
 with the square of the length: a 2,048 × 8,192 window call costs about
 4 ns per query-key pair across the 14 heads, and splitting the score tensor
 into smaller query blocks or per-head operations did not lower it. Peak
-process footprint was 3.67 GiB (residual in FP32, keys and values in FP16 for
-all positions). The 32,768- and 131,072-token rows were measured before the q
-projection took over the 1/sqrt(128) scale; 16,000 and 65,536 tokens were
-rechecked afterwards.
+process footprint was 3.49 GiB (residual in FP32, keys and values in FP16 for
+all positions). The 32,768- and 131,072-token rows were measured again with
+the integrated text and vision package after the q projection took over the
+1/sqrt(128) scale (one call each, loaded at `--max-tokens 131072`, vision
+self-test included); the 65,536-token row is from the earlier text package with
+the same weights, and the 32,768-token reference is the publisher's model in
+FP32 on the CPU with causal attention evaluated in 1,024-row query chunks.
 
 The input RMSNorm was the one precision change from the Core AI proof of
 concept. Computed inside the graph on the Neural Engine, it lowered a
@@ -193,6 +197,73 @@ where the norm reads the small token embeddings; FP32 emulations with FP16
 rounding, truncation or subnormal flushing did not reproduce the loss. The host
 therefore computes the first layer's norm for the packed functions (`h0`) and
 every layer's input norm on the tiled path.
+
+## Mistral-Multimodal-Embed images and videos on Apple M4
+
+The integrated package (text and `ClipstralVision`, manifest SHA-256
+`4eed54b7d2b125543ae09267a1bc522819c452da55ae1ec1746f0f19f0fb7b49`) was built
+on the same 16 GiB M4 Mac mini (macOS 27) and loaded with both self-tests (all
+six vision functions passed at cosine 0.999994 or higher). The references are
+the publisher's model in FP32 on the CPU with its own image transform and
+OpenCV video reader (`clipstral_vision.py reference`), on 13 evaluation images,
+the model card's two images, seven fixtures of extreme shapes and seven clips
+(three from the model card, four synthetic). Every cosine equals the one the
+same package gave on an M5 Ultra.
+
+| Inputs | Cosine to FP32 |
+|---|---|
+| 20 images, 448 px, 64–1,024 patches, aspect 1:16 to 16:1 | 0.999910 minimum, 0.999989 median |
+| 2 single-colour images | 0.98668, 0.99916 (publisher bfloat16: 0.941, 0.989) |
+| 7 videos, end to end (OpenCV's frames in the reference) | 0.99730 minimum, 0.99936 median |
+| 7 videos, the same decoded frames | 0.999933 minimum, 0.999978 median |
+
+Warm latency through the service after load and warm-up, decoding and
+preprocessing included (median of five, three for videos and 8,192 tokens), and
+the first call after the warm-up:
+
+| Request | Route | Warm | First after warm-up |
+|---|---|---:|---:|
+| Query, 9 tokens | `embed_64` | 19 ms | 50–59 ms |
+| 256 tokens | `embed_256` | 48 ms | 66–67 ms |
+| 512 tokens | `embed_512` | 95–98 ms | 98–102 ms |
+| 2,048 tokens | `embed_2048` | 0.60 s | 0.60–0.63 s |
+| 8,192 tokens (`--max-tokens 8192`) | tiled, 4 tiles | 5.1 s | 7.2 s |
+| Image 448 × 112 (900 × 200 PNG) | `image_256` | 40 ms | 127–371 ms |
+| Image 448 × 224 (1,280 × 640 PNG) | `image_512` | 82 ms | 105–341 ms |
+| Image 448 × 336 (1,600 × 1,200 PNG) | `image_768` | 148–161 ms | 198–433 ms |
+| Image 448 × 448 (1,024 × 1,024 PNG, 1.5 MB) | `image_1024` | 214–218 ms | 485–521 ms |
+| Video, 16 frames of 168 × 224 (2.6 MB MP4) | `frames16` + `temporal` | 0.80–0.87 s | 1.45–1.61 s |
+
+The functions alone take 39, 78, 128 and 195 ms for the four image sizes and
+0.62 s for a 16-frame clip (`ClipstralVisionHardwareTests`); preprocessing is
+1–50 ms per image and decoding plus preprocessing 0.03–0.23 s per clip
+(AVAssetReader decodes the track up to the last selected frame).
+
+**First calls.** Every packed call used to allocate its input and output
+arrays, and Core ML maps a buffer for the Neural Engine on its first use: the
+first call of each size took 0.36, 0.60, 0.95, 1.55 and 2.67 s for 16–2,048
+tokens, and a size used again after another size paid part of that again. The
+runtime now reuses the buffers of each size. The Neural Engine also keeps only
+some recently used functions ready, and the load-time self-test ends with the
+tiled path and the vision functions, so the warm-up of `serve` and
+`models warm` (8 s at the default cap) runs the vision functions once and then
+each packed text function, largest first, until its calls stop getting faster.
+With the default `--max-tokens 2048`, the first call of each text size now
+takes 0.01–0.08 s more than a warm call (`MistralHardwareTests`, 17 cases, with
+`ANERUN_MISTRAL_WARM=0` and `1`). A function that has not run for a while pays
+the reload again: the first image of each size after the text warm-up, the
+first video, and text after the tiled path or several vision functions took
+0.1–0.65 s longer. Requests that alternate between text, one image size and
+video stayed warm (three rounds of 2,048 tokens, an image, a query and a video).
+
+**Memory.** At the default cap the process footprint was 173–226 MiB after
+loading and warming, with a peak of 404 MiB; with `--max-tokens 8192` it was
+1.1–1.2 GiB with a peak of 1.45 GiB (the tiled path's buffers). The installed
+package (2.4 GB to download) takes 4.2 GB with the compiled copies of both
+packages. `anerun models install --model mistral-multimodal-embed --from DIR`
+took 335 s on the M4, almost all of it the first Neural Engine compile, and ran
+all 11 self-tests of the default cap (five packed text functions and six vision
+functions); `anerun doctor` then reported the package ready and warm.
 
 ## ANERun across machines
 
