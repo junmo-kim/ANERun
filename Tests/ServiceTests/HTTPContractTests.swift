@@ -363,7 +363,7 @@ struct ToolEndpointTests {
         #expect(initialize["result"]?["serverInfo"]?["name"] == "aneembed")
         #expect(await post(["jsonrpc": "2.0", "method": "notifications/initialized"]).status == 202)
         let list = try JSONValue.parse(await post(["jsonrpc": "2.0", "id": 2, "method": "tools/list"]).body)
-        #expect(list["result"]?["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue } == Tools.names)
+        #expect(list["result"]?["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue } == ["embed_text", "embed_image", "similarity"])
         // path is refused over HTTP
         let refused = try JSONValue.parse(await post(["jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                                       "params": ["name": "embed_image", "arguments": ["path": "/etc/hosts"]]]).body)

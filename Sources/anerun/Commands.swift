@@ -6,9 +6,9 @@ enum CLI {
         anerun \(aneembedVersion): embeddings and decisions on the Apple Neural Engine
 
         USAGE
-          anerun embed [TEXT ...] [--stdin] [--image PATH ...] [--prompt query|document]
+          anerun embed [TEXT ...] [--stdin] [--image PATH ...] [--video PATH ...] [--prompt query|document]
                          [--no-truncate] [--dimensions N] [--encoding float|base64] [--format yaml|json]
-          anerun similarity A B [--image-a PATH] [--image-b PATH] [--prompt query|document]
+          anerun similarity A B [--image-a PATH] [--image-b PATH] [--video-a PATH] [--video-b PATH] [--prompt query|document]
                          [--prompt-a ...] [--prompt-b ...] [--no-truncate] [--dimensions N] [--format yaml|json]
           anerun tokenize [TEXT ...] [--stdin] [--prompt query|document] [--show-tokens] [--format yaml|json]
           anerun decide --stdin    Decision request as JSON (state, questions, optional base64 image)
@@ -115,11 +115,11 @@ func inputType(_ value: String?, param: String) throws(ServiceError) -> InputTyp
     return type
 }
 
-func readFile(_ path: String) throws(ServiceError) -> Data {
+func readFile(_ path: String, param: String = "image") throws(ServiceError) -> Data {
     do {
         return try Data(contentsOf: URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
     } catch {
-        throw .badRequest("unreadable_path", "cannot read \(path): \(error.localizedDescription)", param: "image")
+        throw .badRequest("unreadable_path", "cannot read \(path): \(error.localizedDescription)", param: param)
     }
 }
 
@@ -137,16 +137,17 @@ func parseInputLine(_ line: Data, number: Int) throws(ServiceError) -> (text: St
 // MARK: - embed
 
 struct EmbedCommand: Command {
-    let spec = ArgumentSpec(values: ["image", "prompt", "dimensions", "encoding", "format"], flags: ["stdin", "no-truncate"])
+    let spec = ArgumentSpec(values: ["image", "video", "prompt", "dimensions", "encoding", "format"], flags: ["stdin", "no-truncate"])
     static let batchSize = 256
 
     func run(_ arguments: ParsedArguments, config: Config, format: OutputFormat) async throws(ServiceError) -> ExitCode {
         let images = arguments.values("image")
+        let videos = arguments.values("video")
         let texts = arguments.positionals
         let fromStdin = arguments.has("stdin")
         let truncate = !arguments.has("no-truncate")
-        guard [!images.isEmpty, !texts.isEmpty, fromStdin].filter({ $0 }).count == 1 else {
-            throw .badRequest("missing_input", "give texts, --image paths or --stdin (one of them)")
+        guard [!images.isEmpty, !videos.isEmpty, !texts.isEmpty, fromStdin].filter({ $0 }).count == 1 else {
+            throw .badRequest("missing_input", "give texts, --image paths, --video paths or --stdin (one of them)")
         }
         var options: JSONObject = [:]
         if let dimensions = arguments.value("dimensions") { options["dimensions"] = .string(dimensions) }
@@ -156,9 +157,10 @@ struct EmbedCommand: Command {
         let type = try inputType(arguments.value("prompt"), param: "prompt")
         if !images.isEmpty && !model.supportsImages {
             throw ServiceError(.invalidInput, "images_unsupported", "\(model.rawValue) accepts only text", param: "input",
-                               hint: "select --model embeddinggemma-2 for image embeddings")
+                               hint: "select --model embeddinggemma-2 or mistral-multimodal-embed for image embeddings")
         }
-        if !images.isEmpty && type != nil {
+        if !videos.isEmpty && !model.supportsVideo { throw EmbeddingService.videosUnsupported(model) }
+        if (!images.isEmpty || !videos.isEmpty) && type != nil {
             throw .badRequest("invalid_prompt", "--prompt applies to texts only", param: "prompt")
         }
         let service = try await ModelLoader.makeService(config, log: Log.info)
@@ -203,6 +205,10 @@ struct EmbedCommand: Command {
             var data: [Data] = []
             for path in images { data.append(try readFile(path)) }
             result = try await service.embedImages(data)
+        } else if !videos.isEmpty {
+            var data: [Data] = []
+            for path in videos { data.append(try readFile(path, param: "video")) }
+            result = try await service.embedVideos(data)
         } else {
             result = try await service.embedTexts(texts, inputType: type, truncate: truncate)
         }
@@ -214,7 +220,8 @@ struct EmbedCommand: Command {
 // MARK: - similarity
 
 struct SimilarityCommand: Command {
-    let spec = ArgumentSpec(values: ["image-a", "image-b", "prompt", "prompt-a", "prompt-b", "dimensions", "format"],
+    let spec = ArgumentSpec(values: ["image-a", "image-b", "video-a", "video-b", "prompt", "prompt-a", "prompt-b", "dimensions",
+                                     "format"],
                             flags: ["no-truncate"])
 
     func run(_ arguments: ParsedArguments, config: Config, format: OutputFormat) async throws(ServiceError) -> ExitCode {
@@ -222,20 +229,30 @@ struct SimilarityCommand: Command {
             arguments.value("image-a") != nil || arguments.value("image-b") != nil
         {
             throw ServiceError(.invalidInput, "images_unsupported", "\(model.rawValue) accepts only text", param: "input",
-                               hint: "select --model embeddinggemma-2 for image embeddings")
+                               hint: "select --model embeddinggemma-2 or mistral-multimodal-embed for image embeddings")
+        }
+        if let model = config.modelID, !model.supportsVideo,
+            arguments.value("video-a") != nil || arguments.value("video-b") != nil
+        {
+            throw EmbeddingService.videosUnsupported(model)
         }
         var texts = arguments.positionals[...]
         var tool: JSONObject = [:]
         for side in ["a", "b"] {
+            guard arguments.value("image-\(side)") == nil || arguments.value("video-\(side)") == nil else {
+                throw .badRequest("conflicting_options", "give --image-\(side) or --video-\(side), not both")
+            }
             if let path = arguments.value("image-\(side)") {
                 tool["\(side)_path"] = .string(path)
+            } else if let path = arguments.value("video-\(side)") {
+                tool["\(side)_video_path"] = .string(path)
             } else if let text = texts.popFirst() {
                 tool[side] = .string(text)
                 if let prompt = arguments.value("prompt-\(side)") ?? arguments.value("prompt") {
                     tool["\(side)_input_type"] = .string(prompt)
                 }
             } else {
-                throw .badRequest("missing_input", "similarity needs two inputs: A B, or --image-a/--image-b")
+                throw .badRequest("missing_input", "similarity needs two inputs: A B, or --image-a/--image-b (--video-a/--video-b)")
             }
         }
         guard texts.isEmpty else { throw .badRequest("too_many_inputs", "similarity compares exactly two inputs") }
@@ -424,7 +441,7 @@ struct ModelsCommand: Command {
         let state = WarmState(osBuild: operatingSystemBuild, binaryVersion: aneembedVersion, manifestSHA256: report.manifestSHA256,
                               maxTokens: service.maxTokens, functions: service.runtime.info.functions, warmedAt: Date(),
                               seconds: (seconds * 10).rounded() / 10)
-        if !config.useFakeRuntime, config.modelID?.supportsImages == true {
+        if !config.useFakeRuntime, config.modelID == .embeddingGemma2 {
             do { try state.save(to: config.modelDirectory) } catch {
                 Log.info("could not record the warm state: \(error.localizedDescription)")
             }
@@ -509,7 +526,8 @@ struct ModelsCommand: Command {
                 Log.info("note: \(differing.count) compiled files differ from the packager's compile (another Core ML compiler); "
                     + "the self-test checks the result")
             }
-            warm = try await Self.warm(config.withModelDirectory(target), requireCap: config.modelID?.supportsImages == false)
+            warm = try await Self.warm(config.withModelDirectory(target),
+                                       requireCap: config.modelID.map { $0 != .embeddingGemma2 } ?? false)
         } catch {
             guard !rebuild, !Task.isCancelled,
                   ["compile_failed", "model_load_failed", "selftest_failed", "warm_failed"].contains(error.reason)
@@ -559,7 +577,7 @@ struct BenchCommand: Command {
             let parts = sizes.split(separator: ",", omittingEmptySubsequences: false)
             let parsed = parts.compactMap { Int($0) }
             let model = config.modelID ?? .embeddingGemma2
-            let range = model.supportsImages ? 3...8192 : model.tokenRange
+            let range = model == .embeddingGemma2 ? 3...8192 : model.tokenRange
             guard !parsed.isEmpty, parsed.count == parts.count, parsed.allSatisfy(range.contains) else {
                 throw .badRequest("invalid_sizes", "--sizes \(sizes): expected token counts in \(range), comma separated",
                                   param: "sizes")
@@ -606,6 +624,13 @@ struct ServeCommand: Command {
         if !["127.0.0.1", "::1", "localhost"].contains(config.host) {
             Log.info("warning: listening on \(config.host) without authentication; anyone who can reach this port can use it")
         }
+        // A video item carries its bytes as base64 (4/3 of them) in the JSON body.
+        let videoBody = (config.limits.maxVideoBytes + 2) / 3 * 4 + (1 << 16)
+        if config.modelID?.supportsVideo == true, config.maxBodyBytes < videoBody {
+            Log.info("note: --max-body \(config.int("max-body")) MiB is below one base64 video of --max-video "
+                + "\(config.int("max-video")) MiB (\((videoBody + (1 << 20) - 1) >> 20) MiB); /v1/embeddings rejects such videos "
+                + "with 413, QUERY /embed_video takes them up to --max-body")
+        }
         await load(into: state, config: config)
         return await server.wait()
     }
@@ -633,7 +658,7 @@ func load(into state: ServerState, config: Config) async {
         do { try await service.runtime.warm() } catch {
             throw ServiceError(.unavailable, "warm_failed", "\(error)")
         }
-        if !config.useFakeRuntime, config.modelID?.supportsImages == true,
+        if !config.useFakeRuntime, config.modelID == .embeddingGemma2,
             service.maxTokens < config.maxTokens
                 || !(WarmState.load(from: directory)?.covers(osBuild: operatingSystemBuild, maxTokens: service.maxTokens,
                                                       manifestSHA256: report.manifestSHA256,
@@ -645,8 +670,10 @@ func load(into state: ServerState, config: Config) async {
             try? warm.save(to: directory)
         }
         state.set(.ready(service))
-        Log.info(String(format: "ready in %.1fs: max %d tokens, images %@, backend %@", Date().timeIntervalSince(started),
-                        service.maxTokens, service.maxImageTokens > 0 ? "on" : "off", service.runtime.info.backend))
+        Log.info(String(format: "ready in %.1fs: max %d tokens, images %@%@, backend %@", Date().timeIntervalSince(started),
+                        service.maxTokens, service.maxImageTokens > 0 ? "on" : "off",
+                        service.modelID.supportsVideo ? (service.maxVideoFrames > 0 ? ", videos on" : ", videos off") : "",
+                        service.runtime.info.backend))
     } catch {
         Log.info("model failed to load: \(error.message)")
         state.set(.failed(error))

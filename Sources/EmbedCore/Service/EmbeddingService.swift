@@ -2,15 +2,18 @@
 //
 // Scheduling: three lanes with separate concurrency limits, so a burst of long documents or images
 // cannot make short queries wait behind them (the prototype's lesson from a shared CPU worker queue).
-//   query: short texts   image: decode + vision + text   long: texts above the query lane limit
+//   query: short texts   image: decode + vision (+ text), videos too   long: texts above the query lane limit
 import Foundation
 
 public struct ServiceLimits: Sendable, Equatable {
     /// Longest text accepted in model tokens, capped by the runtime.
     public var maxTokens = 2048
     public var maxInputs = 2048
+    /// Image or video items per request.
     public var maxImages = 8
     public var maxImageBytes = 8 << 20
+    /// One encoded video (base64 in JSON is 4/3 of it, which --max-body must hold).
+    public var maxVideoBytes = 48 << 20
     public var queryConcurrency = 8
     public var imageConcurrency = 2
     public var longConcurrency = 2
@@ -90,6 +93,8 @@ public final class EmbeddingService: Sendable {
 
     public var maxTokens: Int { min(limits.maxTokens, runtime.info.maxTokens) }
     public var maxImageTokens: Int { modelID.supportsImages ? runtime.info.maxImageTokens : 0 }
+    /// Frames of one video input (0: videos are not served).
+    public var maxVideoFrames: Int { modelID.supportsVideo ? runtime.info.maxVideoFrames : 0 }
 
     public func tokenize(_ text: String, inputType: InputType? = nil) -> [Int32] {
         let prepared = inputType?.apply(text, modelID: modelID) ?? text
@@ -198,6 +203,7 @@ public final class EmbeddingService: Sendable {
                                "input[\(big)] is \(images[big].count) bytes; the limit is \(limits.maxImageBytes)",
                                param: "input")
         }
+        if let vision = runtime.pooledVision { return try await embedPooledImages(images, vision: vision) }
         // Decode and resize everything first, so a bad image fails the request before any model call.
         var prepared = [PreparedImage?](repeating: nil, count: images.count)
         var failure: ServiceError?
@@ -233,10 +239,106 @@ public final class EmbeddingService: Sendable {
         }
     }
 
+    /// mistral-multimodal-embed: each image prepared like the publisher's keep_ratio transform at 448 px, then one
+    /// vision call per image. Token counts are the merged 2 x 2 patch tokens the tower pools.
+    private func embedPooledImages(_ images: [Data], vision: any PooledVisionEncoder) async throws(ServiceError)
+        -> EmbeddingResult
+    {
+        let prepared = try await prepareEach(images, kind: "image") { try ClipstralImagePrep.prepare($0) }
+        let vectors = try await encodeEach(prepared) { try await vision.embed(image: $0) }
+        return EmbeddingResult(vectors: vectors, tokenCounts: prepared.map { $0.patches / 4 })
+    }
+
+    // MARK: Videos
+
+    /// Videos as encoded bytes (MP4, MOV, anything AVFoundation reads), at most `limits.maxImages` (media items) and
+    /// `limits.maxVideoBytes` each. Each video gives one vector of 16 evenly spaced frames.
+    public func embedVideos(_ videos: [Data]) async throws(ServiceError) -> EmbeddingResult {
+        guard !videos.isEmpty else { throw .badRequest("empty_input", "input must not be empty", param: "input") }
+        guard videos.count <= limits.maxImages else {
+            throw .badRequest("too_many_videos", "at most \(limits.maxImages) video items per request", param: "input")
+        }
+        guard maxVideoFrames > 0, let vision = runtime.pooledVision, vision.supportsVideo else {
+            throw Self.videosUnsupported(modelID)
+        }
+        if let big = videos.firstIndex(where: { $0.count > limits.maxVideoBytes }) {
+            throw ServiceError(.payloadTooLarge, "video_too_large",
+                               "input[\(big)] is \(videos[big].count) bytes; the limit is \(limits.maxVideoBytes)",
+                               param: "input")
+        }
+        let clips = try await prepareEach(videos, kind: "video") { try await ClipstralVideo.prepare(data: $0) }
+        let vectors = try await encodeEach(clips) { try await vision.embed(video: $0) }
+        return EmbeddingResult(vectors: vectors, tokenCounts: clips.map { $0.reduce(0) { $0 + $1.patches / 4 } })
+    }
+
+    /// Decodes every item on the image lane first, so a bad one fails the request before any model call.
+    private func prepareEach<Item: Sendable>(_ inputs: [Data], kind: String,
+                                             _ prepare: @escaping @Sendable (Data) async throws -> Item)
+        async throws(ServiceError) -> [Item]
+    {
+        var prepared = [Item?](repeating: nil, count: inputs.count)
+        var failure: ServiceError?
+        await withTaskGroup(of: (Int, Result<Item, Error>).self) { group in
+            for (index, data) in inputs.enumerated() {
+                group.addTask { [imageLane] in
+                    await imageLane.wait()
+                    let result: Result<Item, Error>
+                    do { result = .success(try await prepare(data)) } catch { result = .failure(error) }
+                    await imageLane.signal()
+                    return (index, result)
+                }
+            }
+            for await (index, result) in group {
+                switch result {
+                case .success(let item): prepared[index] = item
+                case .failure(let error):
+                    if failure == nil {
+                        failure = ServiceError(.invalidInput, "\(kind)_decode_failed",
+                                               "input[\(index)] cannot be decoded as \(kind == "image" ? "an image" : "a video") (\(error))",
+                                               param: "input")
+                    }
+                }
+            }
+        }
+        if let failure { throw failure }
+        return prepared.map { $0! }
+    }
+
+    /// One vision call per item, at most `limits.imageConcurrency` at a time.
+    private func encodeEach<Item: Sendable>(_ items: [Item], _ encode: @escaping @Sendable (Item) async throws -> [Float])
+        async throws(ServiceError) -> [[Float]]
+    {
+        var vectors = [[Float]](repeating: [], count: items.count)
+        do {
+            try await withThrowingTaskGroup(of: (Int, [Float]).self) { group in
+                for (index, item) in items.enumerated() {
+                    group.addTask { [imageLane] in (index, try await imageLane.withPermit { try await encode(item) }) }
+                }
+                for try await (index, vector) in group { vectors[index] = vector }
+            }
+        } catch {
+            throw Self.map(error)
+        }
+        return vectors
+    }
+
     static func imagesUnsupported(_ modelID: ModelID) -> ServiceError {
-        ServiceError(.invalidInput, "images_unsupported",
-                     "image inputs are not supported: the model has no vision encoder", param: "input",
-                     hint: modelID.supportsImages ? nil : "select --model embeddinggemma-2 for image inputs")
+        if modelID.supportsVideo {
+            return ServiceError(.unavailable, "images_unavailable", "no image function of this model is served",
+                                param: "input", hint: "see /health or `anerun doctor`")
+        }
+        return ServiceError(.invalidInput, "images_unsupported",
+                            "image inputs are not supported: the model has no vision encoder", param: "input",
+                            hint: modelID.supportsImages ? nil : "select --model embeddinggemma-2 or mistral-multimodal-embed for image inputs")
+    }
+
+    public static func videosUnsupported(_ modelID: ModelID) -> ServiceError {
+        if modelID.supportsVideo {
+            return ServiceError(.unavailable, "videos_unavailable", "the video functions of this model are not served",
+                                param: "input", hint: "see /health or `anerun doctor`")
+        }
+        return ServiceError(.invalidInput, "videos_unsupported", "video inputs are not supported by \(modelID.rawValue)",
+                            param: "input", hint: "select --model mistral-multimodal-embed for video inputs")
     }
 
     static func map(_ error: Error) -> ServiceError {

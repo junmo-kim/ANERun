@@ -5,7 +5,7 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
     case embeddingGemma2
     case pplx
     case qwen3Embedding
-    /// The text tower of mistralai/Mistral-Multimodal-Embed-1B ("Clipstral").
+    /// mistralai/Mistral-Multimodal-Embed-1B ("Clipstral"): texts, images and videos in one space.
     case mistralMultimodalEmbed
     case decision(DecisionProfile)
 
@@ -66,7 +66,12 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
         return model
     }
 
-    public var supportsImages: Bool { self == .embeddingGemma2 }
+    /// Image inputs: EmbeddingGemma 2 (soft tokens through the text model) and mistral-multimodal-embed (its own
+    /// vision tower).
+    public var supportsImages: Bool { self == .embeddingGemma2 || self == .mistralMultimodalEmbed }
+
+    /// Video inputs (16 frames through mistral-multimodal-embed's temporal encoder).
+    public var supportsVideo: Bool { self == .mistralMultimodalEmbed }
 
     public var source: ModelSource {
         switch self {
@@ -100,8 +105,8 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
         pplx-embed-v1-0.6b downloads about 2.4 GB. The first local install at 2,048 tokens took about 1.5 minutes on M4.
         qwen3-embedding-0.6b returns normalized text embeddings (1024 dimensions by default, any width from 32 to 1024).
         Install it with --from DIR or an explicit --repo and --revision.
-        mistral-multimodal-embed returns normalized 1024-dimensional text embeddings for up to 131,072 tokens (2,048 by default).
-        Install it with --from DIR.
+        mistral-multimodal-embed returns normalized 1024-dimensional embeddings of texts (up to 131,072 tokens, 2,048 by default),
+        images and 16-frame videos in one space. Install it with --from DIR.
         """
     }
 }

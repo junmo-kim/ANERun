@@ -1,8 +1,10 @@
 // OpenAI-compatible POST /v1/embeddings: request parsing and response encoding.
 //
-//   input            string | [string] | [image item]   (texts and images are not mixed)
+//   input            string | [string] | [image item] | [video item]   (texts, images and videos are not mixed)
 //                    image item = llama-server's {"content": [{"type": "image_url",
 //                                                 "image_url": {"url": "data:image/...;base64,..."}}]}
+//                    video item = {"content": [{"type": "video_url",
+//                                  "video_url": {"url": "data:video/...;base64,..."}}]}   (mistral-multimodal-embed)
 //   encoding_format  "float" (default) | "base64" (little-endian float32)
 //   dimensions       model-specific Matryoshka prefix (full width by default)
 //   input_type       optional extension (Voyage/Cohere style): "query" | "document" adds the model's
@@ -19,6 +21,7 @@ public struct EmbeddingsRequest: Sendable, Equatable {
     public enum Input: Sendable, Equatable {
         case texts([String])
         case images([Data])
+        case videos([Data])
     }
 
     public var input: Input
@@ -59,6 +62,19 @@ public struct EmbeddingsRequest: Sendable, Equatable {
                 throw .badRequest("too_many_inputs", "at most \(limits.maxInputs) inputs per request", param: "input")
             }
             request.input = .texts(items.map { $0.stringValue! })
+        case .array(let items)? where modelID.supportsVideo && !items.isEmpty && items.allSatisfy({ $0.objectValue != nil })
+            && items.contains(where: isVideoItem):
+            guard items.allSatisfy(isVideoItem) else {
+                throw .badRequest("mixed_media", "image and video items are not mixed in one request", param: "input")
+            }
+            if let limits, items.count > limits.maxImages {
+                throw .badRequest("too_many_videos", "at most \(limits.maxImages) video items per request", param: "input")
+            }
+            var videos: [Data] = []
+            for (index, item) in items.enumerated() {
+                videos.append(try videoData(item, index: index, maxBytes: limits?.maxVideoBytes ?? ServiceLimits().maxVideoBytes))
+            }
+            request.input = .videos(videos)
         case .array(let items)? where !items.isEmpty && items.allSatisfy({ $0.objectValue != nil }):
             if !modelID.supportsImages {
                 for (index, item) in items.enumerated() { _ = try imageURL(item, index: index) }
@@ -76,7 +92,9 @@ public struct EmbeddingsRequest: Sendable, Equatable {
             throw .badRequest("empty_input", "input must not be empty", param: "input")
         default:
             throw .badRequest(
-                "invalid_input", "input must be a string, a nonempty list of strings or a nonempty list of image items",
+                "invalid_input",
+                "input must be a string, a nonempty list of strings or a nonempty list of image items"
+                    + (modelID.supportsVideo ? " or video items" : ""),
                 param: "input")
         }
 
@@ -118,6 +136,37 @@ public struct EmbeddingsRequest: Sendable, Equatable {
             request.truncate = truncate
         }
         return request
+    }
+
+    /// Whether `item` is a video item (its one content part has type video_url).
+    static func isVideoItem(_ item: JSONValue) -> Bool {
+        item["content"]?.arrayValue?.first?["type"]?.stringValue == "video_url"
+    }
+
+    /// The video bytes of one video item: one content part of type video_url with a data:video/...;base64 URL
+    /// (remote URLs are not fetched), at most `maxBytes` once decoded.
+    static func videoData(_ item: JSONValue, index: Int, maxBytes: Int) throws(ServiceError) -> Data {
+        guard let parts = item["content"]?.arrayValue, parts.count == 1, parts[0]["type"]?.stringValue == "video_url",
+            let url = parts[0]["video_url"]?["url"]?.stringValue
+        else {
+            throw .badRequest("invalid_video_item", "input[\(index)]: a video item needs one content part of type video_url",
+                              param: "input")
+        }
+        guard url.hasPrefix("data:video/"), let comma = url.firstIndex(of: ","), url[..<comma].hasSuffix(";base64") else {
+            throw .badRequest("invalid_video_url", "input[\(index)]: video_url must be a data:video/...;base64 URL",
+                              param: "input")
+        }
+        let payload = url[url.index(after: comma)...]
+        let size = Tools.decodedSize(payload)
+        guard size <= maxBytes else {
+            throw ServiceError(.payloadTooLarge, "video_too_large", "input[\(index)] is \(size) bytes; the limit is \(maxBytes)",
+                               param: "input")
+        }
+        guard let data = Data(base64Encoded: String(payload), options: .ignoreUnknownCharacters), !data.isEmpty else {
+            throw ServiceError(.invalidInput, "video_decode_failed", "input[\(index)]: the data URL is not valid base64",
+                               param: "input")
+        }
+        return data
     }
 
     /// The image bytes of one llama-server image item.

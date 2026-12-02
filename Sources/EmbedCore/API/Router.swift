@@ -7,7 +7,8 @@
 //   POST  /tokenize, /detokenize         llama-server's tokenizer API (text <-> the model's token ids)
 //   POST  /mcp                           MCP JSON-RPC (one message per request)
 //   QUERY /{tool}?<options>              one-shot tool call (RFC 10008 QUERY, as in macvis): the body is the
-//                                        raw input (UTF-8 text for embed_text, image bytes for embed_image)
+//                                        raw input (UTF-8 text for embed_text, image bytes for embed_image,
+//                                        video bytes for embed_video)
 //                                        or, with Content-Type application/json, the tool arguments
 import DecisionProfiles
 import Foundation
@@ -73,6 +74,7 @@ public struct Router: Sendable {
             guard info.degraded else { return .json(200, ["status": "ok"]) }
             var body: JSONObject = ["status": "degraded", "max_context_length": .int(service.maxTokens),
                                     "max_image_tokens": .int(service.maxImageTokens)]
+            if modelID.supportsVideo { body["video"] = .bool(service.maxVideoFrames > 0) }
             if !info.notServed.isEmpty { body["not_served"] = .array(info.notServed.map(JSONValue.string)) }
             if info.selfTestSkipped { body["selftest"] = "skipped" }
             return .json(200, .object(body))
@@ -92,16 +94,27 @@ public struct Router: Sendable {
             "dimensions": .array(Vectors.supportedDimensions(for: modelID).map { .int($0) }),
             "max_context_length": .int(configuredMaxTokens),
         ]
-        if !modelID.supportsImages {
-            model["max_image_tokens"] = 0
-        } else {
-            model["image_preprocessing"] = "hf-gemma4-280"
+        switch modelID {
+        case .embeddingGemma2: model["image_preprocessing"] = "hf-gemma4-280"
+        case .mistralMultimodalEmbed:
+            // The publisher's default transforms: keep_ratio at 448 px (images), 16 frames at 224 px (videos).
+            model["image_preprocessing"] = "clipstral-keep-ratio-448"
+            model["video_frames"] = .int(ClipstralVision.frames)
+        default: model["max_image_tokens"] = 0
         }
         if case .ready(let service) = state.status {
             model["max_context_length"] = .int(service.maxTokens)
-            if modelID == .embeddingGemma2 { model["max_image_tokens"] = .int(service.maxImageTokens) }
+            if modelID.supportsImages { model["max_image_tokens"] = .int(service.maxImageTokens) }
             model["max_inputs"] = .int(service.limits.maxInputs)
-            model["max_images"] = .int(modelID == .qwen3Embedding || modelID == .mistralMultimodalEmbed ? 0 : service.limits.maxImages)
+            switch modelID {
+            case .qwen3Embedding: model["max_images"] = 0
+            case .mistralMultimodalEmbed:
+                model["max_images"] = .int(service.maxImageTokens > 0 ? service.limits.maxImages : 0)
+                model["video"] = .bool(service.maxVideoFrames > 0)
+                model["max_videos"] = .int(service.maxVideoFrames > 0 ? service.limits.maxImages : 0)
+                model["max_video_bytes"] = .int(service.limits.maxVideoBytes)
+            default: model["max_images"] = .int(service.limits.maxImages)
+            }
         }
         return .json(200, ["object": "list", "data": [.object(model)]])
     }
@@ -119,6 +132,7 @@ public struct Router: Sendable {
             switch parsed.input {
             case .texts(let texts): result = try await service.embedTexts(texts, inputType: parsed.inputType, truncate: parsed.truncate)
             case .images(let images): result = try await service.embedImages(images)
+            case .videos(let videos): result = try await service.embedVideos(videos)
             }
             let rate = timer.tokensPerSecond(result.totalTokens)
             return .json(200, raw: EmbeddingsResponse.body(result, request: parsed, model: modelName,
@@ -196,6 +210,12 @@ public struct Router: Sendable {
                     if !modelID.supportsImages {
                         _ = try state.service()
                         throw EmbeddingService.imagesUnsupported(modelID)
+                    }
+                    arguments["data"] = .string(request.body.base64EncodedString())
+                case "embed_video":
+                    if !modelID.supportsVideo {
+                        _ = try state.service()
+                        throw EmbeddingService.videosUnsupported(modelID)
                     }
                     arguments["data"] = .string(request.body.base64EncodedString())
                 default:

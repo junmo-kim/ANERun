@@ -1,5 +1,5 @@
 // Tools shared by MCP (stdio and POST /mcp), HTTP QUERY /{tool} and the CLI: embed_text, embed_image,
-// similarity. Each returns a JSONValue that the caller renders as JSON or YAML.
+// embed_video (mistral-multimodal-embed), similarity. Each returns a JSONValue that the caller renders as JSON or YAML.
 import Foundation
 
 public struct ToolContext: Sendable {
@@ -15,7 +15,7 @@ public struct ToolContext: Sendable {
 }
 
 public enum Tools {
-    public static let names = ["embed_text", "embed_image", "similarity"]
+    public static let names = ["embed_text", "embed_image", "embed_video", "similarity"]
 
     private static let dimensionsSchema: JSONValue = [
         "type": "integer", "enum": [768, 512, 256, 128],
@@ -97,7 +97,78 @@ public enum Tools {
 
     private static let pplxDefinitions = textOnlyDefinitions(for: .pplx)
     private static let qwenDefinitions = textOnlyDefinitions(for: .qwen3Embedding)
-    private static let mistralDefinitions = textOnlyDefinitions(for: .mistralMultimodalEmbed)
+    private static let mistralDefinitions = multimodalDefinitions()
+
+    /// mistral-multimodal-embed: the text tools of the text-only models, plus embed_image, embed_video and image and
+    /// video operands for similarity, all in one 1024-d space.
+    private static func multimodalDefinitions() -> [JSONValue] {
+        let dimensions: JSONValue = [
+            "type": "integer", "minimum": .int(Vectors.mistralDimension), "maximum": .int(Vectors.mistralDimension),
+            "description": .string("Number of values to return. Default \(Vectors.mistralDimension)."),
+        ]
+        let text = textOnlyDefinitions(for: .mistralMultimodalEmbed)
+        let embedText = text.first { $0["name"]?.stringValue == "embed_text" }!
+        let image: JSONValue = [
+            "name": "embed_image",
+            "description": """
+                Embed an image into the same space as mistral-multimodal-embed texts and videos (the publisher's transform: \
+                longer side 448 px, aspect ratio kept). Pass base64 image bytes in `data` (or `images` for several), or a \
+                local `path` when running over stdio. Over HTTP: QUERY /embed_image with the raw image bytes as the body.
+                """,
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "data": ["type": "string", "description": "Base64 of the image file (PNG, JPEG, HEIC, ...)."],
+                    "images": ["type": "array", "items": ["type": "string"], "description": "Several base64 images."],
+                    "path": ["type": "string", "description": "Local file path (stdio MCP only)."],
+                    "dimensions": dimensions, "encoding_format": encodingSchema, "format": formatSchema,
+                ],
+            ],
+        ]
+        let video: JSONValue = [
+            "name": "embed_video",
+            "description": .string("""
+                Embed a video into the same space as mistral-multimodal-embed texts and images: \(ClipstralVision.frames) \
+                evenly spaced frames at 224 px through the model's temporal encoder. Pass base64 video bytes (MP4, MOV) in \
+                `data` (or `videos` for several), or a local `path` when running over stdio. Over HTTP: QUERY /embed_video \
+                with the raw video bytes as the body.
+                """),
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "data": ["type": "string", "description": "Base64 of the video file (MP4, MOV, ...)."],
+                    "videos": ["type": "array", "items": ["type": "string"], "description": "Several base64 videos."],
+                    "path": ["type": "string", "description": "Local file path (stdio MCP only)."],
+                    "dimensions": dimensions, "encoding_format": encodingSchema, "format": formatSchema,
+                ],
+            ],
+        ]
+        let prompt: JSONValue = [
+            "type": "string", "enum": ["query", "document"],
+            "description": "Optional compatibility field. The text is embedded as given.",
+        ]
+        let similarity: JSONValue = [
+            "name": "similarity",
+            "description": """
+                Cosine similarity of two inputs in one space. Each side is a text (`a` / `b`), an image (`a_image` / \
+                `b_image` base64, or `a_path` / `b_path` over stdio) or a video (`a_video` / `b_video` base64, or \
+                `a_video_path` / `b_video_path` over stdio). Over HTTP: QUERY /similarity with these arguments as a JSON body.
+                """,
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "a": ["type": "string"], "b": ["type": "string"],
+                    "a_input_type": prompt, "b_input_type": prompt,
+                    "a_image": ["type": "string"], "b_image": ["type": "string"],
+                    "a_path": ["type": "string"], "b_path": ["type": "string"],
+                    "a_video": ["type": "string"], "b_video": ["type": "string"],
+                    "a_video_path": ["type": "string"], "b_video_path": ["type": "string"],
+                    "dimensions": dimensions, "format": formatSchema, "truncate": truncateSchema,
+                ],
+            ],
+        ]
+        return [embedText, image, video, similarity]
+    }
 
     private static func textOnlyDefinitions(for modelID: ModelID) -> [JSONValue] {
         let range = switch modelID {
@@ -151,7 +222,9 @@ public enum Tools {
         }
         guard let maxContextLength else { return catalog }
         return catalog.map { definition in
-            guard var tool = definition.objectValue, tool["name"]?.stringValue != "embed_image" else { return definition }
+            guard var tool = definition.objectValue, let name = tool["name"]?.stringValue,
+                  name != "embed_image", name != "embed_video"
+            else { return definition }
             var metadata = tool["_meta"]?.objectValue ?? JSONObject()
             metadata["aneembed/max_context_length"] = .int(maxContextLength)
             tool["_meta"] = .object(metadata)
@@ -165,6 +238,7 @@ public enum Tools {
         switch name {
         case "embed_text": return try await embedText(arguments, context: context)
         case "embed_image": return try await embedImage(arguments, context: context)
+        case "embed_video": return try await embedVideo(arguments, context: context)
         case "similarity": return try await similarity(arguments, context: context)
         default: throw ServiceError(.notFound, "unknown_tool", "unknown tool \(name); tools: \(names.joined(separator: ", "))")
         }
@@ -212,6 +286,29 @@ public enum Tools {
         return embeddingOutput(result, options: options, model: context.service.modelName, modelID: context.service.modelID)
     }
 
+    static func embedVideo(_ arguments: JSONObject, context: ToolContext) async throws(ServiceError) -> JSONValue {
+        if !context.service.modelID.supportsVideo { throw EmbeddingService.videosUnsupported(context.service.modelID) }
+        var videos: [Data] = []
+        let limits = context.service.limits
+        if let data = arguments["data"]?.stringValue {
+            videos = [try base64Video(data, param: "data", limits: limits)]
+        } else if let list = arguments["videos"]?.arrayValue, list.allSatisfy({ $0.stringValue != nil }) {
+            guard list.count <= limits.maxImages else {
+                throw .badRequest("too_many_videos", "at most \(limits.maxImages) videos per request", param: "videos")
+            }
+            for (index, item) in list.enumerated() {
+                videos.append(try base64Video(item.stringValue!, param: "videos[\(index)]", limits: limits))
+            }
+        } else if let path = arguments["path"]?.stringValue {
+            videos = [try readPath(path, param: "path", context: context)]
+        } else {
+            throw .badRequest("missing_input", "pass `data` (base64 video), `videos` or `path`", param: "data")
+        }
+        let options = try outputOptions(arguments, modelID: context.service.modelID)
+        let result = try await context.service.embedVideos(videos)
+        return embeddingOutput(result, options: options, model: context.service.modelName, modelID: context.service.modelID)
+    }
+
     static func similarity(_ arguments: JSONObject, context: ToolContext) async throws(ServiceError) -> JSONValue {
         let service = context.service
         let dimensions = try outputOptions(arguments, modelID: service.modelID).dimensions
@@ -232,8 +329,14 @@ public enum Tools {
                                                                                 limits: context.service.limits)])
             } else if let path = arguments["\(side)_path"]?.stringValue {
                 result = try await context.service.embedImages([try readPath(path, param: "\(side)_path", context: context)])
+            } else if service.modelID.supportsVideo, let data = arguments["\(side)_video"]?.stringValue {
+                result = try await service.embedVideos([try base64Video(data, param: "\(side)_video", limits: service.limits)])
+            } else if service.modelID.supportsVideo, let path = arguments["\(side)_video_path"]?.stringValue {
+                result = try await service.embedVideos([try readPath(path, param: "\(side)_video_path", context: context)])
             } else {
-                throw .badRequest("missing_input", "pass `\(side)` (text), `\(side)_image` (base64) or `\(side)_path`",
+                throw .badRequest("missing_input",
+                                  "pass `\(side)` (text), `\(side)_image` (base64) or `\(side)_path`"
+                                      + (service.modelID.supportsVideo ? ", or `\(side)_video` (base64) or `\(side)_video_path`" : ""),
                                   param: side)
             }
             vectors.append(result.vectors[0])
@@ -324,11 +427,19 @@ public enum Tools {
     /// The image bytes of base64 `text` (or a data URL). Its size is checked against `limits.maxImageBytes` before
     /// it is decoded, from the base64 symbols it holds (the decoder ignores everything else).
     static func base64Image(_ text: String, param: String, limits: ServiceLimits) throws(ServiceError) -> Data {
+        try base64Media(text, param: param, limit: limits.maxImageBytes, reason: "image_too_large")
+    }
+
+    /// The video bytes of base64 `text` (or a data URL), checked against `limits.maxVideoBytes` like an image.
+    static func base64Video(_ text: String, param: String, limits: ServiceLimits) throws(ServiceError) -> Data {
+        try base64Media(text, param: param, limit: limits.maxVideoBytes, reason: "video_too_large")
+    }
+
+    private static func base64Media(_ text: String, param: String, limit: Int, reason: String) throws(ServiceError) -> Data {
         let payload = text.hasPrefix("data:") ? text[(text.firstIndex(of: ",").map { text.index(after: $0) } ?? text.endIndex)...] : text[...]
         let size = decodedSize(payload)
-        guard size <= limits.maxImageBytes else {
-            throw ServiceError(.payloadTooLarge, "image_too_large", "\(param) is \(size) bytes; the limit is \(limits.maxImageBytes)",
-                               param: param)
+        guard size <= limit else {
+            throw ServiceError(.payloadTooLarge, reason, "\(param) is \(size) bytes; the limit is \(limit)", param: param)
         }
         guard let data = Data(base64Encoded: String(payload), options: .ignoreUnknownCharacters), !data.isEmpty else {
             throw .badRequest("invalid_base64", "\(param) is not valid base64", param: param)
@@ -353,7 +464,7 @@ public enum Tools {
 
     static func readPath(_ path: String, param: String, context: ToolContext) throws(ServiceError) -> Data {
         guard context.allowPaths else {
-            throw .badRequest("path_not_allowed", "\(param) is only accepted over stdio; send the image bytes instead",
+            throw .badRequest("path_not_allowed", "\(param) is only accepted over stdio; send the file bytes instead",
                               param: param)
         }
         do {

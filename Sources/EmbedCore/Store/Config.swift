@@ -43,7 +43,9 @@ public struct Config: Sendable, Equatable {
         Option(name: "max-connections", help: "open HTTP connections; more are answered 503 and closed",
                defaultValue: { "64" }, validate: integer(1...4096)),
         Option(name: "max-inputs", help: "texts per request", defaultValue: { "2048" }, validate: integer(1...100_000)),
-        Option(name: "max-images", help: "images per request", defaultValue: { "8" }, validate: integer(1...64)),
+        Option(name: "max-images", help: "images (or videos) per request", defaultValue: { "8" }, validate: integer(1...64)),
+        Option(name: "max-video", help: "one video's size in MiB (base64 in JSON adds a third: keep --max-body above it)",
+               defaultValue: { "48" }, validate: integer(1...768)),
         Option(name: "query-concurrency", help: "concurrent query-lane batches (Qwen3: <= 64 tokens, other models: <= 512)",
                defaultValue: { "8" }, validate: integer(1...64)),
         Option(name: "image-concurrency", help: "concurrent image decodes and encodes", defaultValue: { "2" },
@@ -255,6 +257,7 @@ public struct Config: Sendable, Equatable {
         if modelID == .qwen3Embedding { limits.shortTokens = 64 }
         limits.maxInputs = int("max-inputs")
         limits.maxImages = int("max-images")
+        limits.maxVideoBytes = int("max-video") << 20
         limits.queryConcurrency = int("query-concurrency")
         limits.imageConcurrency = int("image-concurrency")
         limits.longConcurrency = int("long-concurrency")

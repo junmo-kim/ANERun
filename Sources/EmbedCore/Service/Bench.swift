@@ -25,7 +25,7 @@ public enum Bench {
 
     /// Request text sized with the selected tokenizer, including any model-specific prompt.
     static func text(tokens: Int, service: EmbeddingService, offset: Int = 0) throws(ServiceError) -> String {
-        let textOnly = !service.modelID.supportsImages
+        let textOnly = service.modelID != .embeddingGemma2
         let limit = tokens * (textOnly ? 8 : 4)
         let available = textOnly && limit > base.count ? String(repeating: base, count: (limit + base.count - 1) / base.count) : base
         let source = Array(available.dropFirst(offset % 50).prefix(limit))
