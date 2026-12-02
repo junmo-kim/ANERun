@@ -61,7 +61,13 @@ final class MistralTextRuntime: EmbeddingRuntime {
 
     /// One text that fills `length` rows, so the call touches every row of its inputs.
     static func warmSequence(length: Int) -> [Int32] {
-        [MistralContract.bos] + (1..<(length - 1)).map { Int32(1000 + $0 % 1000) } + [MistralContract.eos]
+        var ids: [Int32] = [MistralContract.bos]
+        ids.reserveCapacity(length)
+        for position in 1..<(length - 1) {
+            ids.append(Int32(1000 + position % 1000))
+        }
+        ids.append(MistralContract.eos)
+        return ids
     }
 
     func embed(images: [PreparedImage]) async throws -> [[Float]] {
