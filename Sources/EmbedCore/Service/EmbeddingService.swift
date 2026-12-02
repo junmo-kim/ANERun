@@ -244,9 +244,15 @@ public final class EmbeddingService: Sendable {
     private func embedPooledImages(_ images: [Data], vision: any PooledVisionEncoder) async throws(ServiceError)
         -> EmbeddingResult
     {
-        let prepared = try await prepareEach(images, kind: "image") { try ClipstralImagePrep.prepare($0) }
+        let prepared = try await prepareEach(images, kind: "image", Self.prepareClipstralImage)
         let vectors = try await encodeEach(prepared) { try await vision.embed(image: $0) }
         return EmbeddingResult(vectors: vectors, tokenCounts: prepared.map { $0.patches / 4 })
+    }
+
+    /// An async function rather than a synchronous closure converted at the call: Swift 6.1 (Xcode 16.4) crashes
+    /// in IR generation on that conversion here.
+    @Sendable private static func prepareClipstralImage(_ data: Data) async throws -> ClipstralPixels {
+        try ClipstralImagePrep.prepare(data)
     }
 
     // MARK: Videos
