@@ -38,12 +38,14 @@ The reference for each size is its pinned original checkpoint run through the pu
 | GLiDE-0.8B | M4 | 8 long | 8/8 | 0.0010 | 0.0030 | 0.0030 | 1.41 s |
 | GLiDE-0.8B | M5 Ultra | 44 short | 44/44 | 0.00055 | 0.0023 | 0.0053 | 99 ms |
 | GLiDE-0.8B | M5 Ultra | 8 long | 8/8 | 0.0010 | 0.0030 | 0.0030 | 1.13 s |
-| GLiDE-2B | M4 | 44 short | 44/44 | 0.00040 | 0.0017 | 0.0036 | 143 ms |
-| GLiDE-2B | M4 | 8 long | 8/8 | 0.00067 | 0.0024 | 0.0024 | 1.71 s |
+| GLiDE-2B | M4 | 44 short | 44/44 | 0.00040 | 0.0017 | 0.0036 | 155 ms |
+| GLiDE-2B | M4 | 8 long | 8/8 | 0.00067 | 0.0024 | 0.0024 | 1.74 s |
+| GLiDE-2B | M5 Ultra | 44 short | 44/44 | 0.00040 | 0.0017 | 0.0036 | 109 ms |
+| GLiDE-2B | M5 Ultra | 8 long | 8/8 | 0.00067 | 0.0024 | 0.0024 | 1.24 s |
 | GLiDE-9B | M5 Ultra | 44 short | 44/44 | 0.00034 | 0.0013 | 0.0024 | 521 ms |
 | GLiDE-9B | M5 Ultra | 8 long | 8/8 | 0.00031 | 0.00095 | 0.00099 | 6.3 s |
 
-GLiDE-0.8B gave the same differences on both Macs. It is 17 % faster than GLiDE-2B on the M4. Both run 24 layers through the same number of Neural Engine calls. With the 1.51 GB source already on disk, `anerun models install --model glide-0.8b --from DIR` took 331 s on the M4.
+GLiDE-0.8B and GLiDE-2B gave the same differences on both Macs. The GLiDE-2B package of 0.3.5 was rebuilt with the GLiDE-9B decay-factor change so that it also installs on the M5 Ultra; its numbers are unchanged from 0.3.3. It is 17 % faster than GLiDE-2B on the M4. Both run 24 layers through the same number of Neural Engine calls. With the 1.51 GB source already on disk, `anerun models install --model glide-0.8b --from DIR` took 331 s on the M4.
 
 ### GLiDE-2B
 

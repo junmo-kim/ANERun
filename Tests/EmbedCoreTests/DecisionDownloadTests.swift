@@ -5,15 +5,26 @@ import Testing
 @testable import anerun
 
 struct DecisionDownloadTests {
-    @Test func valenDefaultDownloadIsQualifiedOnlyOnH16G() throws {
+    @Test func valenDefaultDownloadIsQualifiedOnBothArchitectures() throws {
         let model = ModelID.decision(.valen4B)
-        let source = try DecisionDownload.source(model: model, architecture: "h16g", repo: nil, revision: nil)
-        #expect(source.repository == "junmo-k/valen-4b-ane")
-        #expect(source.manifestSHA256 == "d54187559829df64b509b96028f91464b56b196d29e2adf7864d2244ac328708")
+        for architecture in ["h16g", "h17d"] {
+            let source = try DecisionDownload.source(model: model, architecture: architecture, repo: nil, revision: nil)
+            #expect(source.repository == "junmo-k/valen-4b-ane")
+            #expect(source.manifestSHA256 == "ba16dc2e44ea478e352456897d4a1208ac0c88fd599189f58fe648a98b8bdb4f")
+        }
         let error = #expect(throws: ServiceError.self) {
-            try DecisionDownload.source(model: model, architecture: "h17d", repo: nil, revision: nil)
+            try DecisionDownload.source(model: model, architecture: "h16s", repo: nil, revision: nil)
         }
         #expect(error?.reason == "unpublished_model")
+    }
+
+    /// Every decision model that fits the 16 GB M4 must install on both supported architectures.
+    @Test func everyDecisionModelCoversBothArchitecturesUnlessTooLargeForTheM4() {
+        let studioOnly: Set<ModelID> = [.decision(.glide9B), .decision(.elephant1)]
+        for (model, sources) in DecisionDownload.pins {
+            let expected: Set<String> = studioOnly.contains(model) ? ["h17d"] : ["h16g", "h17d"]
+            #expect(Set(sources.keys) == expected, "\(model.rawValue)")
+        }
     }
 
     @Test func sourceRequiresImmutableCommitOrQualifiedArchitecture() throws {

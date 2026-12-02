@@ -21,13 +21,14 @@ Install the model that fits your task. Each command downloads a pinned source pa
 
 | Decision model | Input | Download | Verified hardware | Model license |
 |---|---|---:|---|---|
-| [Valen-4B](https://huggingface.co/junmo-k/valen-4b-ane) | Text, structured state, optional image | 9.75 GB | M4 Mac mini (h16g) | Apache-2.0 |
+| [Valen-4B](https://huggingface.co/junmo-k/valen-4b-ane) | Text, structured state, optional image | 9.75 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
+| [Valen-2B](https://huggingface.co/junmo-k/valen-2b-ane) | Text, structured state, optional image | 4.7 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
 | [Elephant-1](https://huggingface.co/junmo-k/elephant-1-ane) | Text, structured state, optional image | 18.84 GB | M5 Ultra Mac Studio (h17d) | MIT; Qwen base terms included |
 | [GLiDE-0.8B](https://huggingface.co/junmo-k/glide-0.8b-ane) | Text and structured state | 1.51 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
-| [GLiDE-2B](https://huggingface.co/junmo-k/glide-2b-ane) | Text and structured state | 3.77 GB | M4 Mac mini (h16g) | Fastino Community License |
+| [GLiDE-2B](https://huggingface.co/junmo-k/glide-2b-ane) | Text and structured state | 3.5 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
 | [GLiDE-9B](https://huggingface.co/junmo-k/glide-9b-ane) | Text and structured state | 15.88 GB | M5 Ultra Mac Studio (h17d) | Fastino Community License |
 
-A decision package installs only on the Neural Engine architecture it was verified on: `h16g` is the base M4 and `h17d` the M5 Ultra. M4 Pro and M4 Max, the M5, M5 Pro and M5 Max, and M1 to M3 use other architectures and are not supported yet. Embedding models use Core ML and are not tied to an architecture; they were measured on the M4, M5 Max and M5 Ultra.
+A decision package installs only on the Neural Engine architecture it was verified on: `h16g` is the base M4 and `h17d` the M5 Ultra. M4 Pro and M4 Max, the M5, M5 Pro and M5 Max, and M1 to M3 use other architectures and are not supported yet. GLiDE-9B and Elephant-1 need more memory than the 16 GB M4 has, so they are packaged for the Mac Studio only. Embedding models use Core ML and are not tied to an architecture; they were measured on the M4, M5 Max and M5 Ultra.
 
 **Built with Fastino GLiDE.** See the linked model cards for licensing and comparisons with the original checkpoints. The Fastino Community License requires a separate agreement with Fastino for production commercial use by organizations above its annual revenue threshold.
 
@@ -38,13 +39,16 @@ anerun serve --model elephant-1 --port 8391
 
 On a 16 GiB M4 Mac mini, select Valen explicitly with `anerun models install --model valen-4b` and `anerun serve --model valen-4b --port 8391`. On the final v0.3.1 executable, six short text inputs took 0.76–1.54 s on the first HTTP request to a fresh server and 0.38–0.45 s on the immediate repeat. A 133-token image request took 1.40 s and 0.82 s respectively. A larger image and a 456-token text input each took roughly 1.4–1.5 s on repeat in a separate traced run. Keeping the model loaded saves first-request time and consumes accelerator memory between requests. [Installation, memory and parity measurements](docs/PERFORMANCE.md#valen-4b-on-apple-m4)
 
+Valen-2B is the smaller Apache-2.0 Valen: `anerun models install --model valen-2b`. On the 44 short and 8 long English and Korean test inputs used below, compared with the original model in FP32, it gave the same answer on 51 of 52 (the other is a near tie in the original) with candidate probabilities within 0.0046, and the same differences on both Macs. A warm server answered short inputs in 164 ms on the M4 and 109 ms on the Mac Studio, and a 256 × 256 image in 330 ms and 235 ms. Valen-4B matched all 52 answers on both Macs; its probabilities differed by up to 0.036, and it answered short inputs in 418 ms and 276 ms.
+
 The three GLiDE sizes accept prompts of up to 4,096 tokens and trade speed for closeness to the original model. Each was compared with its original checkpoint run in FP32 on 44 short English and Korean inputs and eight inputs of 622–3,105 tokens. All 52 answers matched for every size. The table gives warm median latency and the largest difference in a candidate probability.
 
 | Model | Mac | Short inputs | Long inputs | Largest difference |
 |---|---|---:|---:|---:|
 | GLiDE-0.8B | M4 Mac mini | 119 ms | 1.41 s | 0.0053 |
 | GLiDE-0.8B | M5 Ultra Mac Studio | 99 ms | 1.13 s | 0.0053 |
-| GLiDE-2B | M4 Mac mini | 143 ms | 1.71 s | 0.0036 |
+| GLiDE-2B | M4 Mac mini | 155 ms | 1.74 s | 0.0036 |
+| GLiDE-2B | M5 Ultra Mac Studio | 109 ms | 1.24 s | 0.0036 |
 | GLiDE-9B | M5 Ultra Mac Studio | 521 ms | 6.3 s | 0.0024 |
 
 Install one with `anerun models install --model glide-2b` and serve it with `anerun serve --model glide-2b --port 8391`, substituting `glide-0.8b` or `glide-9b`. [Measurements](docs/PERFORMANCE.md#glide-on-apple-m4-and-m5-ultra)

@@ -6,9 +6,22 @@ enum DecisionDownload {
     static let inventory = "decision-manifest.json"
     // Add a source only after the exact published revision has passed qualification on this architecture.
     static let pins: [ModelID: [String: ModelSource]] = [
-        .decision(.valen4B): ["h16g": ModelSource(
-            repository: "junmo-k/valen-4b-ane", revision: "70c656b1824e1940bb1d530e8c0ee664512b10b5",
-            manifestSHA256: "d54187559829df64b509b96028f91464b56b196d29e2adf7864d2244ac328708")],
+        .decision(.valen4B): [
+            "h16g": ModelSource(
+                repository: "junmo-k/valen-4b-ane", revision: "8accf26d129ce8049a6891f88ce14f3080b6e2c0",
+                manifestSHA256: "ba16dc2e44ea478e352456897d4a1208ac0c88fd599189f58fe648a98b8bdb4f"),
+            "h17d": ModelSource(
+                repository: "junmo-k/valen-4b-ane", revision: "8accf26d129ce8049a6891f88ce14f3080b6e2c0",
+                manifestSHA256: "ba16dc2e44ea478e352456897d4a1208ac0c88fd599189f58fe648a98b8bdb4f"),
+        ],
+        .decision(.valen2B): [
+            "h16g": ModelSource(
+                repository: "junmo-k/valen-2b-ane", revision: "c069808adf56b260d76fd91cc878a5c6f0eada18",
+                manifestSHA256: "f143b1e5a2c61ca51c5a94b89818f79f70c5d93e7a2e7845cf188375d4172734"),
+            "h17d": ModelSource(
+                repository: "junmo-k/valen-2b-ane", revision: "c069808adf56b260d76fd91cc878a5c6f0eada18",
+                manifestSHA256: "f143b1e5a2c61ca51c5a94b89818f79f70c5d93e7a2e7845cf188375d4172734"),
+        ],
         .decision(.glide08B): [
             "h16g": ModelSource(
                 repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",
@@ -17,9 +30,14 @@ enum DecisionDownload {
                 repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",
                 manifestSHA256: "09094383126314a1b59800f08940f0fc1ebe8c69a142f0b9b0812a578d73643d"),
         ],
-        .decision(.glide2B): ["h16g": ModelSource(
-            repository: "junmo-k/glide-2b-ane", revision: "d07a046483fd29705c020b1d60d618ddb2b625fd",
-            manifestSHA256: "4545b3a57c4c108cb8b7e2c6234f66efc8a023833c09df4406bd6e85fe098eae")],
+        .decision(.glide2B): [
+            "h16g": ModelSource(
+                repository: "junmo-k/glide-2b-ane", revision: "1d003dd19a096c701cad77f7ae5cdfea8afd172a",
+                manifestSHA256: "b00024b890c0ca19f689c65fbf0851a50bc57036a38494109909bf9fdbb3fec9"),
+            "h17d": ModelSource(
+                repository: "junmo-k/glide-2b-ane", revision: "1d003dd19a096c701cad77f7ae5cdfea8afd172a",
+                manifestSHA256: "b00024b890c0ca19f689c65fbf0851a50bc57036a38494109909bf9fdbb3fec9"),
+        ],
         .decision(.glide9B): ["h17d": ModelSource(
             repository: "junmo-k/glide-9b-ane", revision: "0f53aae30f8234c9f89a043c9d334f482a69618f",
             manifestSHA256: "b3683e662990b72ed4c269d2476131457e4d8c3bcd19cdfc69d566c23e3fc9cb")],
