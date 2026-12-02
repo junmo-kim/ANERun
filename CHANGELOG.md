@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`mistral-multimodal-embed` adds the text tower of [Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) (Clipstral): normalized 1,024-dimensional text embeddings in the space the model shares with images and videos. A text can be as long as `--max-tokens` allows, up to 131,072 tokens (2,048 by default): the attention runs over fixed key windows, so no Core ML function depends on the text length. On an M4 Mac mini, 20 texts of 7–16,000 tokens and two of 65,536 and 131,072 tokens matched the original model in FP32 with a lowest cosine of 0.9999955. Warm, a short query took 17 ms, a 2,048-token text 0.8 s, a 32,768-token text 43 s and a 131,072-token text 575 s. Build the package with `tools/convert` and install it with `anerun models install --model mistral-multimodal-embed --from DIR`. Image and video inputs are not served yet.
+
 ## v0.3.4
 
 [GLiDE-0.8B](https://huggingface.co/junmo-k/glide-0.8b-ane) is the fastest decision model: `anerun models install --model glide-0.8b` on the M4 Mac mini (h16g) or the M5 Ultra Mac Studio (h17d). A warm server answered short inputs in 119 ms on the M4 and 99 ms on the Mac Studio (median). On the 52 English and Korean test inputs every answer matched the original model run in FP32, and candidate probabilities differed by at most 0.0053.

@@ -209,7 +209,7 @@ public struct Manifest: Sendable, Equatable {
         let declaredModel = root["model"]?.stringValue
         let model = name ?? declaredModel ?? ""
         var pplx: PPLXPackageContract?
-        let textModels = [ModelID.pplx.rawValue, ModelID.qwen3Embedding.rawValue]
+        let textModels = [ModelID.pplx, .qwen3Embedding, .mistralMultimodalEmbed].map(\.rawValue)
         if textModels.contains(model) || declaredModel.map(textModels.contains) == true {
             guard model == declaredModel else {
                 throw ServiceError(.unavailable, "invalid_manifest", "manifest.json has inconsistent pplx model identifiers")
@@ -360,9 +360,9 @@ public struct Manifest: Sendable, Equatable {
         let listed = Set(files.map(\.path))
         let required: [String]
         var hashed = Self.hashedAtLoad
-        if pplxContract != nil {
-            hashed += ["tokenizer_config.json", "final_norm.f32"]
-            required = PPLXPackageContract.requiredAssets
+        if let pplxContract {
+            hashed += PPLXPackageContract.hashedAssets(for: pplxContract.model)
+            required = PPLXPackageContract.requiredAssets(for: pplxContract.model)
         } else {
             let selfTestFiles = [ModelLayout.selfTest, ModelLayout.selfTestData].filter {
                 FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)

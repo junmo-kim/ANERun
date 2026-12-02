@@ -1,0 +1,270 @@
+import Foundation
+import Testing
+
+@testable import EmbedCore
+
+@Suite("mistral-multimodal-embed contract and host math")
+struct MistralTests {
+    // MARK: Package contract
+
+    @Test func loadsTheFourBlockWindowOnlyWhenAFourthTileFits() throws {
+        let contract = try PPLXPackageContract.parse(.object(Self.root), files: Self.files)
+        #expect(contract.model == .mistralMultimodalEmbed)
+        let layers = (0..<14).flatMap { ["pre\($0)", "post\($0)"] }
+        let tiled = ["embed_64"] + layers + ["attn_Q2048_K2048"]
+        for (cap, expected) in [(2, ["embed_64"]), (64, ["embed_64"]), (65, tiled), (2048, tiled), (6144, tiled),
+                                (6145, tiled + ["attn_Q2048_K8192"]), (131_072, tiled + ["attn_Q2048_K8192"])] {
+            let functions = contract.requiredFunctions(for: cap)
+            #expect(functions.map(\.function) == expected, "cap \(cap)")
+            #expect(functions.allSatisfy { $0.runtimeFunctionName == nil })
+            #expect(contract.requiredPackages(for: cap) == expected)
+        }
+        #expect(Set(PPLXPackageContract.requiredAssets(for: .mistralMultimodalEmbed)) == Set(Self.assets.map(\.0)))
+        let window = try #require(contract.requiredFunctions(for: 131_072).last)
+        #expect(window.role == .window && window.length == 8192)
+        #expect(window.inputs.map(\.shape) == [[1, 14, 2048, 128], [4, 14, 2048, 128], [4, 14, 2048, 128],
+                                               [1, 1, 2048, 1], [1, 1, 1, 8192]])
+        #expect(window.outputs.map(\.name) == ["out", "peak", "mass"])
+    }
+
+    @Test func manifestParsingSelectsTheMistralContract() throws {
+        var root = Self.root
+        root["files"] = .array(Self.files.map { ["path": .string($0.path), "size": .int($0.size), "sha256": .string($0.sha256)] })
+        let manifest = try Manifest.parse(JSONValue.object(root).jsonData())
+        #expect(manifest.modelID == .mistralMultimodalEmbed)
+        #expect(manifest.pplxContract?.model == .mistralMultimodalEmbed)
+        #expect(PPLXPackageContract.hashedAssets(for: .mistralMultimodalEmbed).contains("projection.f32"))
+    }
+
+    @Test func rejectsWrongAssetSizesAndForeignFunctions() {
+        let resized = Self.files.map { $0.path == "embeddings.bf16" ? Self.entry($0.path, size: 151_936 * 4096) : $0 }
+        #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(Self.root), files: resized) }
+        let missing = Self.files.filter { $0.path != "input_norms.f32" }
+        #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(Self.root), files: missing) }
+        var root = Self.root
+        var functions = Self.functions
+        functions[1]["inputs"] = .array([Self.tensor("xs", [1, 2048, 1792])])
+        root["functions"] = .array(functions.map(JSONValue.object))
+        #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(root), files: Self.files) }
+    }
+
+    // MARK: Windows
+
+    @Test func coversKeyBlocksLargestFirst() {
+        typealias W = MistralWindowPlan.Window
+        #expect(MistralWindowPlan.cover(blocks: 1, sizes: [4, 1]) == [W(start: 0, blocks: 1)])
+        #expect(MistralWindowPlan.cover(blocks: 4, sizes: [1, 4]) == [W(start: 0, blocks: 4)])
+        #expect(MistralWindowPlan.cover(blocks: 7, sizes: [4, 1]) ==
+                [W(start: 0, blocks: 4), W(start: 4, blocks: 1), W(start: 5, blocks: 1), W(start: 6, blocks: 1)])
+        #expect(MistralWindowPlan.cover(blocks: 3, sizes: [1]).count == 3)
+        #expect(MistralWindowPlan.cover(blocks: 64, sizes: [4, 1]).count == 16)
+    }
+
+    @Test func keyPositionsAreRelativeToTheQueryTile() {
+        let rows = MistralContract.tileRows
+        var positions = [Float16](repeating: 0, count: 2 * rows)
+        positions.withUnsafeMutableBufferPointer {
+            MistralWindowPlan.keyPositions(window: .init(start: 1, blocks: 2), tile: 2, length: 2 * rows + 10, into: $0.baseAddress!)
+        }
+        // Block 1 lies before tile 2: every key visible. Block 2 is the diagonal block with 10 valid keys.
+        #expect(positions[0..<rows].allSatisfy { $0 == -1 })
+        #expect(Array(positions[rows..<(rows + 10)]) == (0..<10).map { Float16($0) })
+        #expect(positions[(rows + 10)...].allSatisfy { $0 == Float16(rows) })
+    }
+
+    /// Splitting the keys into windows and merging their normalized outputs equals softmax over all keys.
+    @Test(arguments: [[2048], [1000, 1048], [1, 7, 300, 4000, 2], [4096, 4096, 512]])
+    func windowMergeMatchesOneSoftmax(split: [Int]) {
+        let heads = 3, rows = 5, width = 16
+        let keys = split.reduce(0, +)
+        var generator = SplitMix(seed: UInt64(keys))
+        // Large score spread and some fully masked keys, so peaks differ widely between windows.
+        let scores = (0..<(heads * rows * keys)).map { _ in Double(generator.next() * 24 - 12) }
+        let masked = Set((0..<keys).filter { $0 % 11 == 3 })
+        let values = (0..<(keys * width)).map { _ in Double(generator.next() * 8 - 4) }
+        var merge = MistralAttentionMerge(heads: heads, rows: rows, width: width)
+        var start = 0
+        for size in split {
+            var out = [Float](repeating: 0, count: heads * rows * width)
+            var peak = [Float](repeating: 0, count: heads * rows)
+            var mass = peak
+            for r in 0..<(heads * rows) {
+                let visible = (start..<(start + size)).map { masked.contains($0) ? -30_000 : scores[r * keys + $0] }
+                let top = visible.max()!
+                let weights = visible.map { exp($0 - top) }
+                let total = weights.reduce(0, +)
+                peak[r] = Float(top)
+                mass[r] = Float(total)
+                for d in 0..<width {
+                    out[r * width + d] = Float(zip(weights, start..<(start + size)).reduce(0) { $0 + $1.0 * values[$1.1 * width + d] } / total)
+                }
+            }
+            merge.merge(out: out, peak: peak, mass: mass)
+            start += size
+        }
+        var worst = 0.0
+        var worstLog = 0.0
+        for r in 0..<(heads * rows) {
+            let all = (0..<keys).filter { !masked.contains($0) }
+            let top = all.map { scores[r * keys + $0] }.max()!
+            let weights = all.map { exp(scores[r * keys + $0] - top) }
+            let total = weights.reduce(0, +)
+            worstLog = max(worstLog, abs(Double(merge.logMass[r]) - (top + log(total))))
+            for d in 0..<width {
+                let expected = zip(weights, all).reduce(0) { $0 + $1.0 * values[$1.1 * width + d] } / total
+                worst = max(worst, abs(Double(merge.output[r * width + d]) - expected))
+            }
+        }
+        #expect(merge.windows == split.count)
+        #expect(worst < 2e-5, "max error \(worst)")
+        #expect(worstLog < 1e-4, "log mass error \(worstLog)")
+    }
+
+    // MARK: Host math
+
+    @Test func rotaryUsesFloat32PhasesOfTheSourceConvention() {
+        let rotary = MistralRotary(rows: 131_072)
+        #expect(MistralRotary.inverse[0] == 1)
+        #expect(abs(MistralRotary.inverse[63] - Float(pow(1e6, -63.0 / 64))) < 1e-12)
+        let row = 131_071
+        let phase = Float(row) * MistralRotary.inverse[1]
+        #expect(rotary.cosine[row * 64 + 1] == Float(cos(Double(phase))))
+        #expect(rotary.sine[row * 64 + 1] == Float(sin(Double(phase))))
+    }
+
+    @Test func tokenTableWidensBFloat16Exactly() throws {
+        var data = Data(count: MistralContract.vocabulary * MistralContract.hidden * 2)
+        let row = 7
+        data.withUnsafeMutableBytes { raw in
+            for (column, value) in [(0, Float(1.5)), (1, Float(-0.0078125)), (1791, Float(896))] {
+                let bits = UInt16(value.bitPattern >> 16).littleEndian
+                raw.storeBytes(of: bits, toByteOffset: (row * MistralContract.hidden + column) * 2, as: UInt16.self)
+            }
+        }
+        let table = try MistralTokenTable(data: data)
+        var out = [Float](repeating: .nan, count: 2 * MistralContract.hidden)
+        try out.withUnsafeMutableBufferPointer { try table.gatherFloat([Int32(row), 0], into: $0.baseAddress!) }
+        #expect(out[0] == 1.5 && out[1] == -0.0078125 && out[1791] == 896)
+        #expect(out[MistralContract.hidden...].allSatisfy { $0 == 0 })
+        #expect(throws: RuntimeError.self) { try out.withUnsafeMutableBufferPointer { try table.gatherFloat([131_072], into: $0.baseAddress!) } }
+        #expect(throws: RuntimeError.self) { try MistralTokenTable(data: Data(count: 4)) }
+    }
+
+    @Test func embeddingAppliesFinalNormProjectionAndL2() throws {
+        let width = MistralContract.hidden
+        var projection = [Float](repeating: 0, count: MistralContract.projection * width)
+        projection[0] = 2            // output 0 reads hidden 0
+        projection[width + 1] = -1   // output 1 reads hidden 1
+        let assets = try MistralAssets(table: MistralTokenTable(data: Data(count: MistralContract.vocabulary * width * 2)),
+                                       inputNorms: Array(repeating: Array(repeating: 1, count: width), count: 14),
+                                       finalNorm: Array(repeating: 1, count: width), projection: projection)
+        var hidden = [Float](repeating: 0, count: width)
+        hidden[0] = 3
+        hidden[1] = 4
+        let vector = try hidden.withUnsafeBufferPointer { try assets.embedding($0.baseAddress!) }
+        let expected = [Float(6), -4] / Float(52).squareRoot()
+        #expect(vector.count == 1024 && abs(vector[0] - expected[0]) < 1e-6 && abs(vector[1] - expected[1]) < 1e-6)
+        #expect(vector[2...].allSatisfy { $0 == 0 })
+    }
+
+    @Test func runtimePoolsThroughTheFirstEOS() throws {
+        #expect(try MistralTextRuntime.pooledPrefix([1, 5, 2, 9, 2], index: 0) == [1, 5, 2])
+        #expect(throws: RuntimeError.self) { try MistralTextRuntime.pooledPrefix([1, 5, 6], index: 0) }
+        #expect(throws: RuntimeError.self) { try MistralTextRuntime.pooledPrefix([], index: 0) }
+    }
+
+    // MARK: Self-test descriptor
+
+    @Test func selfTestRequiresBothRoutesWithTemplateTokens() throws {
+        let blob = Data(count: 4 * 1024 * 4)
+        func descriptor(_ packed: [[Int]], _ tiled: [[Int]]) -> JSONValue {
+            ["format": "anerun-mistral-selftest/1", "cases": [
+                ["function": "embed_64", "kind": "route", "offset": 0, "sequences": .array(packed.map { .array($0.map(JSONValue.int)) })],
+                ["function": "tiled", "kind": "route", "offset": 8192, "sequences": .array(tiled.map { .array($0.map(JSONValue.int)) })],
+            ]]
+        }
+        let long = [1] + Array(repeating: 9, count: 100) + [2]
+        let suite = try MistralSelfTest.parse(descriptor([[1, 5, 2], [1, 6, 7, 2]], [long]), blob: blob)
+        #expect(suite.routes["embed_64"]?.sequences.count == 2)
+        #expect(suite.routes["tiled"]?.sequences.first?.count == 102)
+        for bad in [descriptor([[5, 2]], [long]), descriptor([[1, 2, 5, 2]], [long]), descriptor([[1, 5, 2]], [[1, 5, 2]]),
+                    descriptor([[1, 5, 2]], [long, long])] {
+            #expect(throws: ServiceError.self) { try MistralSelfTest.parse(bad, blob: blob) }
+        }
+    }
+
+    // MARK: Fixtures
+
+    private static let assets: [(String, Int)] = [
+        ("tokenizer.json", 1), ("tokenizer_config.json", 1), ("selftest.json", 1), ("selftest.bin", 1), ("LICENSE", 1),
+        ("NOTICE", 1), ("embeddings.bf16", 131_072 * 1792 * 2), ("final_norm.f32", 1792 * 4),
+        ("input_norms.f32", 14 * 1792 * 4), ("projection.f32", 1024 * 1792 * 4),
+    ]
+
+    private static func entry(_ path: String, size: Int = 1) -> ManifestEntry {
+        ManifestEntry(path: path, size: size, sha256: String(repeating: "0", count: 64))
+    }
+
+    private static func tensor(_ name: String, _ shape: [Int], _ dtype: JSONValue = "fp16") -> JSONValue {
+        ["name": .string(name), "shape": .array(shape.map(JSONValue.int)), "dtype": dtype]
+    }
+
+    private static let functions: [JSONObject] = {
+        func declaration(_ role: String, _ name: String, inputs: [JSONValue], outputs: [JSONValue],
+                         length: Int? = nil, layer: Int? = nil) -> JSONObject {
+            var result: JSONObject = ["role": .string(role), "function": .string(name), "package": .string(name),
+                                      "inputs": .array(inputs), "outputs": .array(outputs)]
+            result["length"] = length.map(JSONValue.int)
+            result["layer"] = layer.map(JSONValue.int)
+            return result
+        }
+        let hidden = [1, 2048, 1792]
+        var result = [declaration("packed", "embed_64", inputs: [
+            tensor("inputs_embeds", [1, 64, 1792]), tensor("bias", [1, 1, 64, 64]), tensor("pool", [8, 64]),
+        ], outputs: [tensor("pooled", [8, 1792], "fp32")], length: 64)]
+        for layer in 0..<14 {
+            result.append(declaration("pre", "pre\(layer)", inputs: [tensor("h", hidden)],
+                                      outputs: [tensor("q", hidden), tensor("k", hidden), tensor("v", hidden)], layer: layer))
+            result.append(declaration("post", "post\(layer)", inputs: [tensor("xs", hidden), tensor("o", hidden)],
+                                      outputs: [tensor("a", hidden), tensor("d", hidden)], layer: layer))
+        }
+        for blocks in [1, 4] {
+            result.append(declaration("window", "attn_Q2048_K\(blocks * 2048)", inputs: [
+                tensor("q", [1, 14, 2048, 128]), tensor("k", [blocks, 14, 2048, 128]), tensor("v", [blocks, 14, 2048, 128]),
+                tensor("qpos", [1, 1, 2048, 1]), tensor("kpos", [1, 1, 1, blocks * 2048]),
+            ], outputs: [tensor("out", [1, 14, 2048, 128]), tensor("peak", [1, 14, 2048, 1]), tensor("mass", [1, 14, 2048, 1])],
+            length: blocks * 2048))
+        }
+        return result
+    }()
+
+    private static let packages = functions.map { $0["function"]!.stringValue! }
+
+    private static let files = assets.map { entry($0.0, size: $0.1) } + packages.flatMap {
+        [entry("\($0).mlpackage/Manifest.json"), entry("\($0).mlpackage/Data/com.apple.CoreML/model.mlmodel")]
+    }
+
+    private static let root: JSONObject = [
+        "contract_version": 1, "model": "mistral-multimodal-embed", "revision": "4d0e936674cff0439f1727058fcf98fc15066090",
+        "created": "2026-12-02", "packages": .array(packages.map(JSONValue.string)),
+        "source_model": ["id": "mistralai/Mistral-Multimodal-Embed-1B", "revision": "4d0e936674cff0439f1727058fcf98fc15066090",
+                         "license": "Apache-2.0"],
+        "converter": ["script": "tools/convert/build.py", "precision": "fp16 ML Program, macOS 15"],
+        "functions": .array(functions.map(JSONValue.object)),
+    ]
+}
+
+private struct SplitMix {
+    var state: UInt64
+    init(seed: UInt64) { state = seed &+ 0x9E37_79B9_7F4A_7C15 }
+    mutating func next() -> Float {
+        state = state &+ 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        z ^= z >> 31
+        return Float(z >> 40) / Float(1 << 24)
+    }
+}
+
+private func / (lhs: [Float], rhs: Float) -> [Float] { lhs.map { $0 / rhs } }

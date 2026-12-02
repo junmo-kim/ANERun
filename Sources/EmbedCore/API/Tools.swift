@@ -97,9 +97,15 @@ public enum Tools {
 
     private static let pplxDefinitions = textOnlyDefinitions(for: .pplx)
     private static let qwenDefinitions = textOnlyDefinitions(for: .qwen3Embedding)
+    private static let mistralDefinitions = textOnlyDefinitions(for: .mistralMultimodalEmbed)
 
     private static func textOnlyDefinitions(for modelID: ModelID) -> [JSONValue] {
-        let range = modelID == .pplx ? Vectors.pplxDimensionRange : Vectors.qwenDimensionRange
+        let range = switch modelID {
+        case .pplx: Vectors.pplxDimensionRange
+        case .mistralMultimodalEmbed: Vectors.mistralDimension...Vectors.mistralDimension
+        default: Vectors.qwenDimensionRange
+        }
+        let qwen = modelID == .qwen3Embedding
         return definitions.compactMap { definition in
             guard var tool = definition.objectValue, let name = tool["name"]?.stringValue, name != "embed_image",
                   var schema = tool["inputSchema"]?.objectValue, var properties = schema["properties"]?.objectValue
@@ -110,13 +116,16 @@ public enum Tools {
             ]
             let prompt: JSONValue = [
                 "type": "string", "enum": ["query", "document"],
-                "description": modelID == .pplx ? "Optional compatibility field. The text is embedded as given."
-                    : "Query adds Qwen3’s retrieval instruction. Document and omitted types use the original text.",
+                "description": qwen ? "Query adds Qwen3’s retrieval instruction. Document and omitted types use the original text."
+                    : "Optional compatibility field. The text is embedded as given.",
             ]
             if name == "embed_text" {
                 properties["input_type"] = prompt
-                tool["description"] = modelID == .pplx ? "Embed one text or a batch as quantized pplx-embed-v1-0.6b vectors."
-                    : "Embed one text or a batch as normalized Qwen3 vectors."
+                tool["description"] = switch modelID {
+                case .pplx: "Embed one text or a batch as quantized pplx-embed-v1-0.6b vectors."
+                case .mistralMultimodalEmbed: "Embed one text or a batch as normalized mistral-multimodal-embed vectors."
+                default: "Embed one text or a batch as normalized Qwen3 vectors."
+                }
             } else {
                 for side in ["a", "b"] {
                     properties["\(side)_image"] = nil
@@ -138,6 +147,7 @@ public enum Tools {
         case .embeddingGemma2: catalog = definitions
         case .pplx: catalog = pplxDefinitions
         case .qwen3Embedding: catalog = qwenDefinitions
+        case .mistralMultimodalEmbed: catalog = mistralDefinitions
         }
         guard let maxContextLength else { return catalog }
         return catalog.map { definition in

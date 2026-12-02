@@ -109,6 +109,10 @@ extension ModelLoader {
         guard let contract = manifest.pplxContract else {
             throw ServiceError(.unavailable, "invalid_manifest", "no text package contract in \(config.modelDirectory.path)")
         }
+        if contract.model == .mistralMultimodalEmbed {
+            return try await mistral(config, manifest: manifest, contract: contract, unavailablePackages: unavailablePackages,
+                                     started: started, log: log)
+        }
         let causal = contract.model == .qwen3Embedding
         let fusedLimit = causal ? 64 : 8192
         let directory = config.modelDirectory

@@ -49,20 +49,23 @@ public enum Doctor {
                            "problems": .array(problems)])
         }
         let isTextOnly = config.modelID?.supportsImages == false
-        let isQwen = config.modelID == .qwen3Embedding
+        // Models whose text functions are separate packages listed by the manifest contract.
+        let usesContractPackages = config.modelID == .qwen3Embedding || config.modelID == .mistralMultimodalEmbed
+        let textTable = config.modelID == .mistralMultimodalEmbed ? MistralContract.tokenTable
+            : isTextOnly ? "embeddings.f32" : ModelLayout.tokenTable
         if exists {
             var files: [(String, Bool)] = [
                 ("tokenizer", FileManager.default.fileExists(atPath: directory.appendingPathComponent(ModelLayout.tokenizer).path)),
-                ("token_table", FileManager.default.fileExists(atPath: directory.appendingPathComponent(isTextOnly ? "embeddings.f32" : ModelLayout.tokenTable).path)),
+                ("token_table", FileManager.default.fileExists(atPath: directory.appendingPathComponent(textTable).path)),
             ]
-            if !isQwen {
+            if !usesContractPackages {
                 files.insert(("text_model", ModelLayout.model(isTextOnly ? "PPLXText" : ModelLayout.textModel, in: directory) != nil),
                              at: 0)
             }
             do {
                 let manifest = try Manifest.load(from: directory)
                 manifestForPackage = manifest
-                if isQwen, let contract = manifest.pplxContract {
+                if usesContractPackages, let contract = manifest.pplxContract {
                     let packages = contract.requiredPackages(for: config.maxTokens)
                     files.insert(("text_model", !packages.isEmpty && packages.allSatisfy {
                         ModelLayout.model($0, in: directory) != nil
@@ -105,7 +108,7 @@ public enum Doctor {
                 problems.append(.string(error.message))
             }
             for (name, present) in files where !present { problems.append(.string("model file missing: \(name)")) }
-            if !isQwen { files.append(("vision_model", ModelLayout.model(ModelLayout.visionModel, in: directory) != nil)) }
+            if !usesContractPackages { files.append(("vision_model", ModelLayout.model(ModelLayout.visionModel, in: directory) != nil)) }
             model["files"] = .object(JSONObject(files.map { (key: $0.0, value: .string($0.1 ? "present" : "missing")) }))
             if config.skipSelfTest {
                 model["selftest_data"] = "not used (--selftest skip: every function is served unchecked)"
@@ -124,7 +127,7 @@ public enum Doctor {
             }
         } else if !config.useFakeRuntime {
             let name = config.modelID?.rawValue ?? ModelID.embeddingGemma2.rawValue
-            let source = isQwen ? " --from DIR" : ""
+            let source = usesContractPackages ? " --from DIR" : ""
             problems.append(.string("no model: run `anerun models install --model \(name)\(source)` or pass --model-dir"))
         }
 

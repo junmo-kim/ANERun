@@ -92,7 +92,7 @@ struct MCPTests {
         #expect(output["usage"]?["prompt_tokens"] == 131)
     }
 
-    @Test(arguments: [ModelID.embeddingGemma2, .pplx, .qwen3Embedding])
+    @Test(arguments: [ModelID.embeddingGemma2, .pplx, .qwen3Embedding, .mistralMultimodalEmbed])
     func similarityReportsClippedOperandsAndOffersStrictMode(_ model: ModelID) async throws {
         var limits = ServiceLimits()
         limits.maxTokens = 64

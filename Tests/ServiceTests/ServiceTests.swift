@@ -26,7 +26,7 @@ struct ServiceTests {
         }
     }
 
-    @Test(arguments: [ModelID.embeddingGemma2, .qwen3Embedding, .pplx])
+    @Test(arguments: [ModelID.embeddingGemma2, .qwen3Embedding, .pplx, .mistralMultimodalEmbed])
     func truncationPreservesModelFraming(model: ModelID) async throws {
         var limits = ServiceLimits()
         limits.maxTokens = 64

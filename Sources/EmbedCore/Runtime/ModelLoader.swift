@@ -170,6 +170,7 @@ public enum ModelLoader {
             case .decision: throw model.unsupportedEmbedding
             case .embeddingGemma2: return try GemmaTokenizer(data: data)
             case .pplx, .qwen3Embedding: return try QwenTokenizer(data: data).checked(for: model)
+            case .mistralMultimodalEmbed: return try ByteLevelBPETokenizer(data: data, flavor: .tekken).checked(for: model)
             }
         } catch let error as ServiceError {
             throw error
@@ -192,6 +193,7 @@ public enum ModelLoader {
         case .decision: throw model.unsupportedEmbedding
         case .embeddingGemma2: return try GemmaTokenizer(contentsOf: url)
         case .pplx, .qwen3Embedding: return try QwenTokenizer(contentsOf: url).checked(for: model)
+        case .mistralMultimodalEmbed: return try ByteLevelBPETokenizer(contentsOf: url, flavor: .tekken).checked(for: model)
         }
     }
 

@@ -126,6 +126,41 @@ vector with cosine 0.999944 against FP32 on an eight-token input. On the same
 executable, all 1,024 PPLX int8 coordinates and all 1,536 coordinates of two
 EmbeddingGemma 2 vectors matched their previous M4 outputs exactly.
 
+## Mistral-Multimodal-Embed text on Apple M4
+
+The text tower of Mistral-Multimodal-Embed-1B ran on a 16 GiB Mac mini with
+macOS 27 at `--max-tokens 131072`. Each row compares the returned normalized
+vector with the original model in FP32 (its own modeling code on the CPU) on
+the same token IDs, including `<s>` and `</s>`. English inputs come from
+technical documentation, Korean inputs from notes; four short natural queries
+were tokenized by the model's tokenizer. Times are the second of two calls
+through the runtime after load (one call for 65,536 and 131,072 tokens).
+
+| Input | Tokens | Route | Warm time | Cosine vs. original FP32 |
+|---|---:|---|---:|---:|
+| Four queries, two 16-token texts | 7–16 | packed `embed_64` | 17–18 ms | 0.9999956 minimum |
+| English and Korean | 100–2,000 | one 2,048-row tile | 0.63–0.80 s | 0.9999968 minimum |
+| English and Korean | 4,000 | two tiles, 41 windows | 1.93–2.17 s | 0.9999980 minimum |
+| English and Korean | 8,000 | four tiles, 92 windows | 4.96–5.13 s | 0.9999955 minimum |
+| English and Korean | 16,000 | eight tiles, 236 windows | 13.95–14.24 s | 0.9999978 minimum |
+| Korean prefix (timing only) | 32,768 | 16 tiles, 680 windows | 43.06 s | |
+| English | 65,536 | 32 tiles, 2,192 windows | 152.92 s | 0.9999988 |
+| Korean | 131,072 | 64 tiles, 7,712 windows | 575.27 s | 0.9999992 |
+
+At 131,072 tokens the window calls took 526.9 s, pre and post 24.9 s and the
+host (FP32 norms, rotary, window merges, residual) 21.8 s. Attention cost grows
+with the square of the length: a 2,048 × 8,192 window call costs about
+4 ns per query-key pair across the 14 heads, and splitting the score tensor
+into smaller query blocks or per-head operations did not lower it. Peak
+process footprint was 3.67 GiB (residual in FP32, keys and values in FP16 for
+all positions). Loading with a cold Neural Engine compile took 36 s, and 2.4 s
+once compiled.
+
+The in-graph input RMSNorm was the one precision change from the Core AI
+proof of concept: rounding the per-row norm scale to FP16 scales q and k of a
+row together and shifted its attention logits, which lowered a 4,000-token
+input to cosine 0.99984. The host now normalizes in FP32 before `pre{L}`.
+
 ## ANERun across machines
 
 The remaining tables cover EmbeddingGemma 2.

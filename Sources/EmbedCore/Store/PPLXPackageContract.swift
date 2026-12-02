@@ -1,7 +1,7 @@
 /// The supported Qwen3-family manifest ABI and the ordered set of functions needed to serve a token cap.
 public struct PPLXPackageContract: Sendable, Equatable {
     public enum Role: String, Sendable, Equatable {
-        case packed, fused, pre, post, attention
+        case packed, fused, pre, post, attention, window
         case fusedPart = "fused_part"
     }
 
@@ -57,13 +57,25 @@ public struct PPLXPackageContract: Sendable, Equatable {
         "selftest.json", "selftest.bin", "LICENSE", "NOTICE",
     ]
 
+    public static func requiredAssets(for model: ModelID) -> [String] {
+        guard model == .mistralMultimodalEmbed else { return requiredAssets }
+        return ["tokenizer.json", "tokenizer_config.json", "selftest.json", "selftest.bin", "LICENSE", "NOTICE"]
+            + MistralContract.assetSizes.map(\.0)
+    }
+
+    /// Small assets every load hashes besides the tokenizer and self-test.
+    public static func hashedAssets(for model: ModelID) -> [String] {
+        guard model == .mistralMultimodalEmbed else { return ["tokenizer_config.json", "final_norm.f32"] }
+        return ["tokenizer_config.json", MistralContract.finalNorm, MistralContract.inputNorms, MistralContract.projectionWeights]
+    }
+
     public static func parse(_ root: JSONValue, files: [ManifestEntry]) throws(ServiceError) -> Self {
         let keys: Set<String> = ["contract_version", "model", "revision", "created", "packages", "functions",
                                  "files", "source_model", "converter"]
         guard let envelope = root.objectValue, hasOnlyKeys(envelope, allowed: keys),
               envelope["contract_version"]?.intValue == 1,
               let model = envelope["model"]?.stringValue.flatMap(ModelID.init(rawValue:)),
-              model == .pplx || model == .qwen3Embedding,
+              model == .pplx || model == .qwen3Embedding || model == .mistralMultimodalEmbed,
               let revision = envelope["revision"]?.stringValue, revision.utf8.count == 40,
               revision.allSatisfy({ $0.asciiValue != nil && $0.isHexDigit }),
               let created = envelope["created"]?.stringValue, created.contains(where: { !$0.isWhitespace })
@@ -82,8 +94,7 @@ public struct PPLXPackageContract: Sendable, Equatable {
               nonemptyText(converter["script"]), nonemptyText(converter["precision"])
         else { throw invalid("converter must identify the build script and precision") }
 
-        let groups = model == .qwen3Embedding ? qwenGroups : groups
-        let functions = groups.flatMap(\.functions)
+        let functions = groups(for: model).flatMap(\.functions)
         let packageNames = Set(functions.map(\.package))
         var remainingPackages = packageNames
         guard let packages = envelope["packages"]?.arrayValue, packages.count == remainingPackages.count else {
@@ -118,7 +129,7 @@ public struct PPLXPackageContract: Sendable, Equatable {
     /// Callers validate the configured cap against the model's supported range.
     public func requiredFunctions(for maxTokens: Int) -> [Function] {
         var functions: [Function] = []
-        for group in model == .qwen3Embedding ? Self.qwenGroups : Self.groups {
+        for group in Self.groups(for: model) {
             functions += group.functions
             if maxTokens <= group.length { break }
         }
@@ -185,10 +196,12 @@ public struct PPLXPackageContract: Sendable, Equatable {
             }
         }
 
-        for asset in requiredAssets where sizes[asset] == nil {
+        for asset in requiredAssets(for: model) where sizes[asset] == nil {
             throw invalid("missing required asset \(asset)")
         }
-        for (path, bytes) in [("embeddings.f32", (model == .qwen3Embedding ? 151669 : 151936) * 4096), ("final_norm.f32", 4096)] {
+        let assetSizes = model == .mistralMultimodalEmbed ? MistralContract.assetSizes
+            : [("embeddings.f32", (model == .qwen3Embedding ? 151669 : 151936) * 4096), ("final_norm.f32", 4096)]
+        for (path, bytes) in assetSizes {
             guard sizes[path] == bytes else { throw invalid("\(path) must be \(bytes) bytes") }
         }
         for package in packages {
@@ -238,6 +251,55 @@ public struct PPLXPackageContract: Sendable, Equatable {
         Group(length: 8192, functions: [attention(8192)]),
         Group(length: 32768, functions: [attention(32768)]),
     ]
+
+    private static func groups(for model: ModelID) -> [Group] {
+        switch model {
+        case .qwen3Embedding: return qwenGroups
+        case .mistralMultimodalEmbed: return mistralGroups
+        default: return groups
+        }
+    }
+
+    /// Windows reuse one shape at every length. The one-block window alone covers any length; the cap
+    /// only decides whether the four-block window can be used (a fourth query tile starts after 6,144 rows).
+    private static let mistralGroups = [
+        Group(length: MistralContract.packedRows, functions: [mistralPacked]),
+        Group(length: MistralContract.tileRows, functions: mistralLayers + [mistralWindow(blocks: 1)]),
+        Group(length: 3 * MistralContract.tileRows, functions: []),
+        Group(length: 131_072, functions: [mistralWindow(blocks: 4)]),
+    ]
+
+    private static var mistralPacked: Function {
+        let rows = MistralContract.packedRows
+        return Function(.packed, "embed_\(rows)", length: rows, inputs: [
+            Tensor("inputs_embeds", [1, rows, MistralContract.hidden]),
+            Tensor("bias", [1, 1, rows, rows]),
+            Tensor("pool", [MistralContract.packedSlots, rows]),
+        ], outputs: [Tensor("pooled", [MistralContract.packedSlots, MistralContract.hidden], .fp32)])
+    }
+
+    private static let mistralLayers: [Function] = (0..<MistralContract.layers).flatMap { layer in
+        let hidden = [1, MistralContract.tileRows, MistralContract.hidden]
+        return [
+            Function(.pre, "pre\(layer)", layer: layer, inputs: [Tensor("h", hidden)], outputs: [
+                Tensor("q", hidden), Tensor("k", hidden), Tensor("v", hidden),
+            ]),
+            Function(.post, "post\(layer)", layer: layer, inputs: [Tensor("xs", hidden), Tensor("o", hidden)], outputs: [
+                Tensor("a", hidden), Tensor("d", hidden),
+            ]),
+        ]
+    }
+
+    private static func mistralWindow(blocks: Int) -> Function {
+        let rows = MistralContract.tileRows
+        let heads = [1, MistralContract.heads, rows, MistralContract.headWidth]
+        let keys = [blocks, MistralContract.heads, rows, MistralContract.headWidth]
+        let perRow = [1, MistralContract.heads, rows, 1]
+        return Function(.window, MistralContract.windowFunction(blocks: blocks), length: blocks * rows, inputs: [
+            Tensor("q", heads), Tensor("k", keys), Tensor("v", keys),
+            Tensor("qpos", [1, 1, rows, 1]), Tensor("kpos", [1, 1, 1, blocks * rows]),
+        ], outputs: [Tensor("out", heads), Tensor("peak", perRow), Tensor("mass", perRow)])
+    }
 
     private static func packages(for functions: [Function]) -> [String] {
         var seen: Set<String> = []

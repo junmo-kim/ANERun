@@ -11,6 +11,7 @@ Run local embeddings and decisions on Apple silicon with one Swift executable. E
 | [embeddinggemma-2](https://huggingface.co/junmo-k/embeddinggemma-2-ane) | Text and images | 8,192 tokens | 768 normalized values, or normalized prefixes of 512, 256 or 128 |
 | [pplx-embed-v1-0.6b](https://huggingface.co/junmo-k/pplx-embed-v1-0.6b-ane) | Text | 32,768 tokens | 1,024 signed int8 values, with prefixes of 1–1,024 |
 | [qwen3-embedding-0.6b](https://huggingface.co/junmo-k/qwen3-embedding-0.6b-ane) | Text | 32,768 tokens including EOS | Normalized float vector, 32–1,024 dimensions (default 1,024) |
+| mistral-multimodal-embed (text tower; install with `--from DIR`) | Text | 131,072 tokens including `<s>` and `</s>` | 1,024 normalized float values |
 
 Each server process serves one model. Select it with `--model ID` or point to a verified local package with `--model-dir DIR`. For a v0.1.1 configuration, add `--model embeddinggemma-2` or set `ANERUN_MODEL=embeddinggemma-2` to keep using its existing package. Keep each index and its queries on the same model and dimensions.
 
@@ -186,13 +187,13 @@ Request fields of `/v1/embeddings`:
 
 - `encoding_format` is `float` (a JSON numeric array) or `base64` (little-endian Float32 bytes for all three models). With pplx the numeric values are signed int8 coordinates in either encoding.
 - `dimensions` defaults to the model's full output width. EmbeddingGemma 2 and Qwen3 normalize the selected prefix. pplx takes the prefix of the mean-pooled vector, applies `tanh`, scales by 127 and rounds to signed int8 codes. Use cosine similarity to compare quantized vectors.
-- `input_type` accepts `query` and `document`. EmbeddingGemma 2 adds the corresponding prompt prefix. PPLX embeds the provided text as-is in either mode. Qwen3 adds its retrieval instruction to queries and uses document text as supplied. For a custom Qwen3 instruction, pass the full `Instruct: …\nQuery:…` text and omit `input_type`. Images require EmbeddingGemma 2.
+- `input_type` accepts `query` and `document`. EmbeddingGemma 2 adds the corresponding prompt prefix. PPLX embeds the provided text as-is in either mode. Qwen3 adds its retrieval instruction to queries and uses document text as supplied. Mistral-Multimodal-Embed embeds the text as given, as its model card does. For a custom Qwen3 instruction, pass the full `Instruct: …\nQuery:…` text and omit `input_type`. Images require EmbeddingGemma 2.
 - `truncate` defaults to `true` for text. Clipped response items carry `"truncated": true`. Send `false` to reject text over the configured context limit with `400 context_length_exceeded`.
 - The response names the server's selected model or its `--model-name` alias. The request's `model` and `user` fields are accepted and ignored.
 
 `usage.prompt_tokens_per_second` reports effective input throughput. It divides the tokens actually used across the batch by elapsed processing time, including tokenization or image preparation, scheduling and inference. The timer starts after HTTP parsing and ends before JSON serialization. llama-swap v273 reads this oMLX-compatible field for `/v1/embeddings`.
 
-`usage.prompt_tokens` counts the model tokens used. EmbeddingGemma 2 includes `<bos>` and `<eos>` for text and counts an image as its soft tokens plus four. PPLX has no automatic boundary tokens. Qwen3 counts the appended EOS token and any query instruction. Errors use OpenAI's shape, `{"error": {"message", "type", "param", "code"}}`. Server-side failures carry a stable code and a generic message, with details in the server log. Invalid UTF-8 in JSON bodies receives `400 invalid_json`; raw `QUERY /embed_text` receives `400 invalid_utf8`.
+`usage.prompt_tokens` counts the model tokens used. EmbeddingGemma 2 includes `<bos>` and `<eos>` for text and counts an image as its soft tokens plus four. PPLX has no automatic boundary tokens. Qwen3 counts the appended EOS token and any query instruction. Mistral-Multimodal-Embed counts `<s>` and `</s>`. Errors use OpenAI's shape, `{"error": {"message", "type", "param", "code"}}`. Server-side failures carry a stable code and a generic message, with details in the server log. Invalid UTF-8 in JSON bodies receives `400 invalid_json`; raw `QUERY /embed_text` receives `400 invalid_utf8`.
 
 `/tokenize` and `/detokenize` use the selected model's vocabulary. For pplx, `add_special` has no effect and `parse_special` controls recognition of the tokenizer's special tokens. `/tokenize` accepts at most 1 MiB of text, counts beyond the embedding limit and can return token pieces via `with_pieces`. `/detokenize` decodes the IDs back to text, including special tokens, and replaces invalid UTF-8 with U+FFFD. The response is capped at 1 MiB plus any boundary token bytes. Content over these limits receives `413 content_too_long`.
 
@@ -213,7 +214,7 @@ Every option has a flag and an environment variable. Precedence is flag, then `A
 | `--data-dir` | `ANERUN_DATA_DIR` | `~/Library/Application Support/ANEEmbed` | installed models and state |
 | `--host` | `ANERUN_HOST` | `127.0.0.1` | anything else exposes an unauthenticated API |
 | `--port` | `ANERUN_PORT` | `18180` | |
-| `--max-tokens` | `ANERUN_MAX_TOKENS` | `2048` | 8192 maximum for EmbeddingGemma 2 and 32768 for PPLX and Qwen3 |
+| `--max-tokens` | `ANERUN_MAX_TOKENS` | `2048` | 8192 maximum for EmbeddingGemma 2, 32768 for PPLX and Qwen3, and 131072 for Mistral-Multimodal-Embed |
 | `--model-name` | `ANERUN_MODEL_NAME` | selected model ID | response alias |
 | `--max-body` | `ANERUN_MAX_BODY` | `72` (MiB) | 8 image data URLs of up to 8 MiB plus JSON; also what all connections together may buffer of bodies over 1 MiB ([memory](docs/PERFORMANCE.md#memory)) |
 | `--max-connections` | `ANERUN_MAX_CONNECTIONS` | `64` | open HTTP connections; more are answered `503 too_many_connections` (`Retry-After: 1`) and closed |
@@ -318,6 +319,8 @@ Each model ships as portable Core ML source. ANERun compiles the selected packag
 
 **Qwen3** uses causal attention and pools the last token (EOS). A packed function handles inputs up to 64 tokens. Longer inputs use per-layer functions and tiled attention. ANERun normalizes the requested output dimensions.
 
+**Mistral-Multimodal-Embed** (text tower of Mistral-Multimodal-Embed-1B) uses causal attention, pools the first `</s>` and projects to 1,024 values. A packed function handles inputs up to 64 tokens. Longer inputs run 2,048-row tiles through per-layer functions and attend to keys in fixed windows of 2,048 or 8,192 keys; the host merges the windows in FP32, so the text length is bounded only by `--max-tokens` (up to 131,072). The host also applies each layer's input RMSNorm, the final norm and the projection in FP32.
+
 ### EmbeddingGemma 2 text and vision graphs
 
 **Fixed shapes, packed.** The Neural Engine runs fixed-shape graphs; enumerated or flexible shapes moved the whole graph to the CPU in our tests. So the model package has one function per size, all sharing one copy of the weights: `embed_64` … `embed_1280` with full attention, and above that windowed functions (below). A request's texts are packed back to back into as few calls as possible, with a block-diagonal attention mask so packed texts never see each other (positions need no reset: RoPE is relative). The planner picks the cheapest set of calls from the measured per-call latency of each size, and short queries that arrive while the Neural Engine is busy are merged into the next call.
@@ -335,6 +338,7 @@ These checks measure cosine similarity between ANERun outputs and vectors from t
 | EmbeddingGemma 2 | Original FP32, 14 long texts of 4,097–8,192 tokens on M4 | 0.999993 minimum |
 | PPLX | Original FP32 with the publisher's int8 output quantizer, 22 inputs on M4 | 0.998850 minimum |
 | Qwen3 | Original FP32, six short inputs on M4 and one 32,768-token input | 0.999802 minimum on short inputs, 0.999897 at full context |
+| Mistral-Multimodal-Embed | Original FP32, 22 inputs of 7–131,072 tokens on M4 | 0.9999955 minimum, 0.9999992 at 131,072 tokens |
 
 The [M4 measurements](docs/PERFORMANCE.md) include model-specific input lengths and the packaged v0.2.0 checks.
 
@@ -425,5 +429,5 @@ The test binary is another executable, so the first `ModelTests` run compiles th
 
 ## License
 
-MIT for this code. The model packages keep their own licenses. EmbeddingGemma 2 by Google DeepMind is Apache-2.0. The converter builds its text and vision packages from the Google checkpoint. EmbeddingGemma 2 is also subject to the Gemma Prohibited Use Policy. pplx-embed-v1-0.6b by Perplexity AI is MIT. Qwen3-Embedding-0.6B by Qwen is Apache-2.0. See the [Gemma Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy) and [NOTICE](NOTICE).
+MIT for this code. The model packages keep their own licenses. EmbeddingGemma 2 by Google DeepMind is Apache-2.0. The converter builds its text and vision packages from the Google checkpoint. EmbeddingGemma 2 is also subject to the Gemma Prohibited Use Policy. pplx-embed-v1-0.6b by Perplexity AI is MIT. Qwen3-Embedding-0.6B by Qwen is Apache-2.0. Mistral-Multimodal-Embed-1B by Mistral AI is Apache-2.0. See the [Gemma Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy) and [NOTICE](NOTICE).
 

@@ -101,7 +101,7 @@ public struct Router: Sendable {
             model["max_context_length"] = .int(service.maxTokens)
             if modelID == .embeddingGemma2 { model["max_image_tokens"] = .int(service.maxImageTokens) }
             model["max_inputs"] = .int(service.limits.maxInputs)
-            model["max_images"] = .int(modelID == .qwen3Embedding ? 0 : service.limits.maxImages)
+            model["max_images"] = .int(modelID == .qwen3Embedding || modelID == .mistralMultimodalEmbed ? 0 : service.limits.maxImages)
         }
         return .json(200, ["object": "list", "data": [.object(model)]])
     }

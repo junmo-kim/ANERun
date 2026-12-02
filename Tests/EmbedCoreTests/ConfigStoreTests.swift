@@ -28,7 +28,7 @@ struct ConfigTests {
     }
 
     @Test func rejectsInvalidValues() {
-        #expect(throws: ServiceError.self) { try Config(flags: ["max-tokens": "32769"], environment: [:]) }
+        #expect(throws: ServiceError.self) { try Config(flags: ["max-tokens": "131073"], environment: [:]) }
         #expect(throws: ServiceError.self) { try Config(flags: ["port": "x"], environment: [:]) }
         #expect(throws: ServiceError.self) { try Config(flags: ["nope": "1"], environment: [:]) }
         #expect(throws: ServiceError.self) { try Config(environment: ["ANEEMBED_RUNTIME": "gpu"]) }
@@ -79,11 +79,17 @@ struct ConfigTests {
         #expect(try installed.selectingModel(for: "models warm") == installed)
         #expect(!FileManager.default.fileExists(atPath: dataDirectory.path))
 
-        for cap in ["1", "8193"] {
-            let eg2 = try Config(flags: ["model": "embeddinggemma-2", "max-tokens": cap, "runtime": "fake"], environment: [:])
-            let error = #expect(throws: ServiceError.self) { try eg2.selectingModel(for: "embed") }
-            #expect(error?.reason == "invalid_option" && error?.param == "max-tokens")
+        for (model, cap) in [("embeddinggemma-2", "1"), ("embeddinggemma-2", "8193"), ("qwen3-embedding-0.6b", "32769"),
+                             ("pplx-embed-v1-0.6b", "32769"), ("mistral-multimodal-embed", "1"),
+                             ("mistral-multimodal-embed", "131073")] {
+            let error = #expect(throws: ServiceError.self) {
+                try Config(flags: ["model": model, "max-tokens": cap, "runtime": "fake"], environment: [:]).selectingModel(for: "embed")
+            }
+            #expect(error?.reason == "invalid_option" && error?.param == "max-tokens", "\(model) \(cap)")
         }
+        let longest = try Config(flags: ["model": "mistral-multimodal-embed", "max-tokens": "131072", "runtime": "fake",
+                                         "data-dir": dataDirectory.path], environment: [:])
+        #expect(try longest.selectingModel(for: "embed").maxTokens == 131_072)
     }
 
     @Test func missingUnknownAndConflictingSelectionsAreStructuredErrors() throws {

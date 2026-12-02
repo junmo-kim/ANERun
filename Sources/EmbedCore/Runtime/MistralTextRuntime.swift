@@ -1,0 +1,428 @@
+@preconcurrency import CoreML
+import Foundation
+
+/// mistral-multimodal-embed text: short texts packed into embed_64, everything else through the tiled path,
+/// whose key windows bound the text length only by the configured cap.
+final class MistralTextRuntime: EmbeddingRuntime {
+    let info: RuntimeInfo
+    private let runner: any PPLXPredicting
+    private let assets: MistralAssets
+    private let packed: Bool
+    /// Loaded window functions in key blocks; empty when the tiled path is not served.
+    let windowSizes: [Int]
+    private let longWorkspace = AsyncSemaphore(1)
+
+    init(runner: any PPLXPredicting, assets: MistralAssets, packed: Bool, windowSizes: [Int], maxTokens: Int,
+         functions: [String], notServed: [String], skipped: Bool)
+    {
+        self.runner = runner
+        self.assets = assets
+        self.packed = packed
+        self.windowSizes = windowSizes
+        let limit = windowSizes.isEmpty ? min(maxTokens, MistralContract.packedRows) : maxTokens
+        var lengths: [Int] = []
+        if packed { lengths.append(MistralContract.packedRows) }
+        if !windowSizes.isEmpty { lengths.append(limit) }
+        info = RuntimeInfo(maxTokens: limit, maxImageTokens: 0, bucketLengths: lengths, backend: "coreml-ane",
+                           functions: functions, notServed: notServed, selfTestSkipped: skipped)
+    }
+
+    func warm() async throws {}
+
+    func embed(images: [PreparedImage]) async throws -> [[Float]] {
+        throw RuntimeError.unsupported("mistral-multimodal-embed is served for text inputs")
+    }
+
+    /// Each text through its first </s>: the model pools there, and causal attention makes later tokens irrelevant.
+    static func pooledPrefix(_ ids: [Int32], index: Int) throws(RuntimeError) -> ArraySlice<Int32> {
+        guard !ids.isEmpty else { throw .unsupported("input[\(index)] has no tokens") }
+        guard let eos = ids.firstIndex(of: MistralContract.eos) else {
+            throw .unsupported("input[\(index)] has no </s> token to pool")
+        }
+        return ids[...eos]
+    }
+
+    func embed(tokenized texts: [[Int32]]) async throws -> [[Float]] {
+        var prefixes: [ArraySlice<Int32>] = []
+        for (index, ids) in texts.enumerated() {
+            guard ids.count <= info.maxTokens else { throw RuntimeError.tooLong(tokens: ids.count, max: info.maxTokens) }
+            prefixes.append(try Self.pooledPrefix(ids, index: index))
+        }
+        var vectors: [[Float]] = []
+        vectors.reserveCapacity(texts.count)
+        var start = 0
+        while start < prefixes.count {
+            try Task.checkCancellation()
+            let rows = MistralContract.packedRows
+            if packed, prefixes[start].count <= rows {
+                var used = prefixes[start].count
+                var end = start + 1
+                while end < prefixes.count, end - start < MistralContract.packedSlots, used + prefixes[end].count <= rows {
+                    used += prefixes[end].count
+                    end += 1
+                }
+                vectors += try await MistralPacked.embed(Array(prefixes[start..<end]), runner: runner, assets: assets)
+                start = end
+                continue
+            }
+            vectors.append(try await profile(Array(prefixes[start])).vector)
+            start += 1
+        }
+        return vectors
+    }
+
+    /// The tiled path with its per-layer timings, under the one long-request permit.
+    func profile(_ ids: [Int32]) async throws -> MistralDecomposition.Profile {
+        guard !windowSizes.isEmpty else { throw RuntimeError.model("the mistral tiled path is not served") }
+        return try await longWorkspace.withPermit {
+            try Task.checkCancellation()
+            return try await MistralDecomposition.run(ids, runner: self.runner, assets: self.assets,
+                                                      windowSizes: self.windowSizes)
+        }
+    }
+}
+
+/// Package self-test: FP32 Hugging Face embeddings for a packed route and a tiled route, plus a synthetic canary per
+/// window function checked against a Float64 evaluation of the same inputs.
+struct MistralSelfTest {
+    static let format = "anerun-mistral-selftest/1"
+    static let packedRoute = "embed_\(MistralContract.packedRows)"
+    static let tiledRoute = "tiled"
+    static let minimumCosine: Float = 0.999
+
+    struct Route {
+        let sequences: [[Int32]]
+        let expected: [[Float]]
+    }
+
+    let routes: [String: Route]
+
+    static func load(from directory: URL, manifest: Manifest) throws(ServiceError) -> Self {
+        do {
+            let descriptor = try SmallFile.read(directory.appendingPathComponent(ModelLayout.selfTest), limit: ModelLayout.selfTestLimit)
+            guard let entry = manifest.sourceFiles.first(where: { $0.path == ModelLayout.selfTestData }),
+                  entry.size <= ModelLayout.selfTestLimit
+            else { throw invalid("selftest.bin is absent or exceeds the size limit") }
+            let blob = try SmallFile.read(directory.appendingPathComponent(ModelLayout.selfTestData), limit: entry.size)
+            return try parse(JSONValue.parse(descriptor), blob: blob)
+        } catch let error as ServiceError {
+            throw error
+        } catch {
+            throw invalid(String(describing: error))
+        }
+    }
+
+    static func parse(_ json: JSONValue, blob: Data) throws(ServiceError) -> Self {
+        guard json["format"]?.stringValue == format, let cases = json["cases"]?.arrayValue else {
+            throw invalid("expected \(format) and its cases")
+        }
+        var routes: [String: Route] = [:]
+        let width = MistralContract.projection
+        for item in cases {
+            guard let name = item["function"]?.stringValue, [packedRoute, tiledRoute].contains(name), routes[name] == nil,
+                  item["kind"]?.stringValue == "route", let list = item["sequences"]?.arrayValue, !list.isEmpty,
+                  let offset = item["offset"]?.intValue, offset >= 0, offset % 4 == 0
+            else { throw invalid("malformed, unknown or duplicate case") }
+            let packed = name == packedRoute
+            guard list.count <= (packed ? MistralContract.packedSlots : 1) else { throw invalid("\(name) has too many sequences") }
+            var sequences: [[Int32]] = []
+            for input in list {
+                guard let tokens = input.arrayValue, !tokens.isEmpty else { throw invalid("\(name) has an empty sequence") }
+                var ids: [Int32] = []
+                for token in tokens {
+                    guard let id = token.intValue, (0..<MistralContract.vocabulary).contains(id) else {
+                        throw invalid("\(name) contains an invalid token id")
+                    }
+                    ids.append(Int32(id))
+                }
+                guard ids.first == MistralContract.bos, ids.firstIndex(of: MistralContract.eos) == ids.count - 1 else {
+                    throw invalid("\(name) sequences must be <s> text </s>")
+                }
+                sequences.append(ids)
+            }
+            let rows = sequences.reduce(0) { $0 + $1.count }
+            guard packed ? rows <= MistralContract.packedRows : rows > MistralContract.packedRows else {
+                throw invalid("\(name) sequences do not fit their route")
+            }
+            let bytes = width * MemoryLayout<Float>.stride
+            guard offset <= blob.count, sequences.count * bytes <= blob.count - offset else {
+                throw invalid("\(name) exceeds selftest.bin")
+            }
+            let expected = (0..<sequences.count).map { index in
+                blob.withUnsafeBytes { raw in
+                    (0..<width).map {
+                        Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: offset + index * bytes + $0 * 4,
+                                                                                 as: UInt32.self)))
+                    }
+                }
+            }
+            guard expected.joined().allSatisfy(\.isFinite) else { throw invalid("\(name) has nonfinite reference values") }
+            routes[name] = Route(sequences: sequences, expected: expected)
+        }
+        guard Set(routes.keys) == [packedRoute, tiledRoute] else { throw invalid("the suite must cover both routes") }
+        return Self(routes: routes)
+    }
+
+    private static func invalid(_ detail: String) -> ServiceError {
+        ServiceError(.unavailable, "selftest_invalid", detail, hint: "verify and reinstall the mistral-multimodal-embed package")
+    }
+
+    static func compare(_ actual: [[Float]], with expected: [[Float]], name: String) -> PPLXSelfTest.Metrics {
+        guard actual.count == expected.count, zip(actual, expected).allSatisfy({ $0.0.count == $0.1.count }) else {
+            return .failed("unexpected \(name) output shape")
+        }
+        var minimum: Float = 1
+        for (vector, reference) in zip(actual, expected) {
+            let cosine = Vectors.cosine(vector, reference)
+            guard cosine.isFinite else { return .failed("\(name) returned a nonfinite cosine") }
+            minimum = min(minimum, cosine)
+        }
+        let passed = minimum >= minimumCosine
+        return PPLXSelfTest.Metrics(passed: passed, cosine: Double(minimum),
+                                    error: passed ? nil : "\(name) cosine \(minimum) < \(minimumCosine)")
+    }
+
+    func runPacked(runner: any PPLXPredicting, assets: MistralAssets) async -> PPLXSelfTest.Metrics {
+        let route = routes[Self.packedRoute]!
+        do {
+            let actual = try await MistralPacked.embed(route.sequences.map { $0[...] }, runner: runner, assets: assets)
+            return Self.compare(actual, with: route.expected, name: Self.packedRoute)
+        } catch {
+            return .failed(String(describing: error))
+        }
+    }
+
+    func runTiled(runner: any PPLXPredicting, assets: MistralAssets, windowSizes: [Int]) async -> PPLXSelfTest.Metrics {
+        let route = routes[Self.tiledRoute]!
+        do {
+            var actual: [[Float]] = []
+            for ids in route.sequences {
+                actual.append(try await MistralDecomposition.run(ids, runner: runner, assets: assets, windowSizes: windowSizes).vector)
+            }
+            return Self.compare(actual, with: route.expected, name: Self.tiledRoute)
+        } catch {
+            return .failed(String(describing: error))
+        }
+    }
+
+    /// A window function on deterministic inputs against Float64: the last block is the causal diagonal block, its
+    /// last 100 keys are padding, and earlier blocks are fully visible.
+    static func windowCanary(blocks: Int, runner: any PPLXPredicting) async -> PPLXSelfTest.Metrics {
+        let rows = MistralContract.tileRows
+        let heads = MistralContract.heads
+        let width = MistralContract.headWidth
+        let keys = blocks * rows
+        let valid = keys - 100
+        func value(_ index: Int, _ salt: UInt64) -> Float {
+            var z = UInt64(index) &* 0x9E37_79B9_7F4A_7C15 &+ salt &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z ^= z >> 31
+            return Float(z >> 40) / Float(1 << 24) * 2 - 1
+        }
+        do {
+            let q = try PPLXTensor.half([1, heads, rows, width])
+            let k = try PPLXTensor.half([blocks, heads, rows, width])
+            let v = try PPLXTensor.half([blocks, heads, rows, width])
+            let qpos = try PPLXTensor.half([1, 1, rows, 1])
+            let kpos = try PPLXTensor.half([1, 1, 1, keys])
+            let qp = PPLXHostMath.halfPointer(q), kp = PPLXHostMath.halfPointer(k), vp = PPLXHostMath.halfPointer(v)
+            for i in 0..<(heads * rows * width) { qp[i] = Float16(value(i, 1) * 0.6) }
+            for i in 0..<(blocks * heads * rows * width) {
+                kp[i] = Float16(value(i, 2) * 0.6)
+                vp[i] = Float16(value(i, 3) * 4)
+            }
+            for row in 0..<rows { PPLXHostMath.halfPointer(qpos)[row] = Float16(row) }
+            MistralWindowPlan.keyPositions(window: .init(start: 0, blocks: blocks), tile: blocks - 1, length: valid,
+                                           into: PPLXHostMath.halfPointer(kpos))
+            let name = MistralContract.windowFunction(blocks: blocks)
+            let result = try await runner.predict(name, inputs: ["q": q, "k": k, "v": v, "qpos": qpos, "kpos": kpos])
+            let out = try PPLXTensor.output(result, "out")
+            let peak = try PPLXTensor.output(result, "peak")
+            let mass = try PPLXTensor.output(result, "mass")
+            var worstOutput: Double = 0
+            var worstLog: Double = 0
+            for row in [0, 1, 517, rows - 101, rows - 1] {
+                let visible = (0..<keys).filter { column in
+                    column < valid && (column < (blocks - 1) * rows || column - (blocks - 1) * rows <= row)
+                }
+                for head in 0..<heads {
+                    var scores: [Double] = []
+                    for column in visible {
+                        let block = column / rows, key = column % rows
+                        var dot = 0.0
+                        for d in 0..<width {
+                            dot += Double(qp[(head * rows + row) * width + d])
+                                * Double(kp[((block * heads + head) * rows + key) * width + d])
+                        }
+                        scores.append(dot)
+                    }
+                    let top = scores.max()!
+                    let weights = scores.map { exp($0 - top) }
+                    let total = weights.reduce(0, +)
+                    let logMass = try Double(Self.element(peak, [0, head, row, 0])) + log(Double(Self.element(mass, [0, head, row, 0])))
+                    worstLog = max(worstLog, abs(logMass - (top + log(total))))
+                    for d in 0..<width {
+                        var expected = 0.0
+                        for (weight, column) in zip(weights, visible) {
+                            let block = column / rows, key = column % rows
+                            expected += weight * Double(vp[((block * heads + head) * rows + key) * width + d])
+                        }
+                        let actual = try Double(Self.element(out, [0, head, row, d]))
+                        worstOutput = max(worstOutput, abs(actual - expected / total))
+                    }
+                }
+            }
+            guard worstOutput.isFinite, worstLog.isFinite, worstOutput <= 0.02, worstLog <= 0.02 else {
+                return .failed("\(name) canary error: output \(worstOutput), log mass \(worstLog)")
+            }
+            return PPLXSelfTest.Metrics(passed: true, cosine: 1, error: nil)
+        } catch {
+            return .failed(String(describing: error))
+        }
+    }
+
+    private static func element(_ array: MLMultiArray, _ index: [Int]) throws -> Float {
+        guard array.dataType == .float16, array.shape.count == index.count else {
+            throw RuntimeError.model("unexpected mistral canary output")
+        }
+        let offset = zip(index, array.strides.map(\.intValue)).reduce(0) { $0 + $1.0 * $1.1 }
+        return array.withUnsafeBufferPointer(ofType: Float16.self) { Float($0[offset]) }
+    }
+}
+
+extension ModelLoader {
+    static func mistral(_ config: Config, manifest: Manifest, contract: PPLXPackageContract,
+                        unavailablePackages: [String: String], started: Date, log: @Sendable (String) -> Void)
+        async throws(ServiceError) -> (service: EmbeddingService, report: LoadReport)
+    {
+        let directory = config.modelDirectory
+        let model = contract.model
+        var functions: [String] = []
+        var effectiveMaxTokens = 0
+        var report: SelfTestReport?
+        defer {
+            if !Task.isCancelled {
+                let now = Date()
+                let warm = WarmState(osBuild: operatingSystemBuild, binaryVersion: aneembedVersion,
+                                     manifestSHA256: manifest.sha256, maxTokens: effectiveMaxTokens,
+                                     functions: functions, warmedAt: now,
+                                     seconds: (now.timeIntervalSince(started) * 10).rounded() / 10, selfTest: report)
+                do { try warm.recordCapability(requestedMaxTokens: config.maxTokens, in: directory) }
+                catch { log("could not record warm state: \(error)") }
+                if let report { log("\(model.rawValue) self-test: \(report.summary)") }
+            }
+        }
+        let suite = config.skipSelfTest ? nil : try MistralSelfTest.load(from: directory, manifest: manifest)
+        if config.skipSelfTest { log("warning: --selftest skip: \(model.rawValue) predictions are served unchecked") }
+
+        let assets: MistralAssets
+        let tokenizer: any TextTokenizer
+        do {
+            assets = try MistralAssets.load(from: directory)
+            tokenizer = try makeTokenizer(model, from: directory.appendingPathComponent(ModelLayout.tokenizer))
+        } catch {
+            throw ServiceError(.unavailable, "model_load_failed", "\(error)", hint: "run anerun models verify --model \(model.rawValue)")
+        }
+
+        let required = contract.requiredFunctions(for: config.maxTokens)
+        let (loaded, failures) = await PPLXCoreMLRunner.load(required, from: directory, unavailablePackages: unavailablePackages)
+        let testStart = Date()
+        var serving: Set<String> = []
+        var results: [SelfTestResult] = []
+        func failure(_ names: [String]) -> String? {
+            let found = names.compactMap { name in failures[name].map { "\(name): \($0)" } }
+            return found.isEmpty ? nil : found.joined(separator: ", ")
+        }
+        func record(_ names: [String], kind: String, _ check: PPLXSelfTest.Metrics) {
+            for name in names {
+                results.append(SelfTestResult(function: name, kind: kind, passed: check.passed, cosine: check.cosine, error: check.error))
+            }
+            if !check.passed { log("\(model.rawValue) \(kind) unavailable: \(check.error ?? "self-test cosine \(check.cosine)")") }
+        }
+
+        let packedName = MistralSelfTest.packedRoute
+        var packed = false
+        if required.contains(where: { $0.function == packedName }) {
+            let check: PPLXSelfTest.Metrics
+            if let problem = failure([packedName]) {
+                check = .failed(problem)
+            } else if let suite {
+                check = await suite.runPacked(runner: loaded, assets: assets)
+            } else {
+                check = .pass
+            }
+            packed = check.passed
+            if packed { serving.insert(packedName) }
+            if suite != nil || !check.passed { record([packedName], kind: "mistral_packed", check) }
+        }
+
+        var windowSizes: [Int] = []
+        let layerNames = required.filter { $0.role == .pre || $0.role == .post }.map(\.function)
+        let windows = required.filter { $0.role == .window }.compactMap { function in
+            function.length.map { (blocks: $0 / MistralContract.tileRows, name: function.function) }
+        }.sorted { $0.blocks < $1.blocks }
+        if !layerNames.isEmpty {
+            for window in windows {
+                let check: PPLXSelfTest.Metrics
+                if let problem = failure([window.name]) {
+                    check = .failed(problem)
+                } else {
+                    check = await MistralSelfTest.windowCanary(blocks: window.blocks, runner: loaded)
+                }
+                if check.passed { windowSizes.append(window.blocks) }
+                record([window.name], kind: "mistral_window", check)
+            }
+            let check: PPLXSelfTest.Metrics
+            if let problem = failure(layerNames) {
+                check = .failed(problem)
+            } else if !windowSizes.contains(1) {
+                check = .failed("the one-block window failed its canary")
+            } else if let suite {
+                check = await suite.runTiled(runner: loaded, assets: assets, windowSizes: windowSizes)
+            } else {
+                do {
+                    _ = try await MistralDecomposition.run([MistralContract.bos, MistralContract.eos], runner: loaded,
+                                                           assets: assets, windowSizes: windowSizes)
+                    check = .pass
+                } catch {
+                    check = .failed(String(describing: error))
+                }
+            }
+            if suite != nil || !check.passed { record(layerNames, kind: "mistral_tiled", check) }
+            if check.passed {
+                serving.formUnion(layerNames)
+                serving.formUnion(windows.filter { windowSizes.contains($0.blocks) }.map(\.name))
+            } else {
+                windowSizes = []
+            }
+        }
+
+        report = suite.map { _ in
+            SelfTestReport(osBuild: operatingSystemBuild, ranAt: Date(), seconds: Date().timeIntervalSince(testStart),
+                           results: results)
+        }
+        functions = required.map(\.function).filter(serving.contains)
+        guard packed || !windowSizes.isEmpty else {
+            throw ServiceError(.unavailable, suite == nil ? "model_load_failed" : "selftest_failed",
+                               "no usable text route for \(model.rawValue)",
+                               hint: "run anerun doctor --model \(model.rawValue) and inspect the load log")
+        }
+        let runtime = MistralTextRuntime(runner: loaded.keeping(serving), assets: assets, packed: packed, windowSizes: windowSizes,
+                                         maxTokens: config.maxTokens, functions: functions,
+                                         notServed: required.map(\.function).filter { !serving.contains($0) },
+                                         skipped: config.skipSelfTest)
+        effectiveMaxTokens = runtime.info.maxTokens
+        if runtime.info.maxTokens < config.maxTokens {
+            log("\(model.rawValue) max context reduced to \(runtime.info.maxTokens) after validating the loaded functions")
+        }
+        let service = EmbeddingService(tokenizer: tokenizer, runtime: runtime, limits: config.limits,
+                                       modelName: config.modelName, modelID: model)
+        var loadReport = LoadReport()
+        loadReport.functions = functions
+        loadReport.manifestSHA256 = manifest.sha256
+        loadReport.selfTest = report
+        loadReport.seconds = Date().timeIntervalSince(started)
+        return (service, loadReport)
+    }
+}

@@ -32,7 +32,10 @@ public final class ByteLevelBPETokenizer: TextTokenizer {
     public let suffixIDs: [Int32]
 
     func checked(for model: ModelID) throws -> Self {
-        guard flavor == .qwen, prefixIDs.isEmpty, suffixIDs == (model == .qwen3Embedding ? [151643] : []) else {
+        let valid = model == .mistralMultimodalEmbed
+            ? flavor == .tekken && prefixIDs == [MistralContract.bos] && suffixIDs == [MistralContract.eos]
+            : flavor == .qwen && prefixIDs.isEmpty && suffixIDs == (model == .qwen3Embedding ? [151643] : [])
+        guard valid else {
             throw TokenizerError.unsupported("tokenizer post-processor does not match " + model.rawValue)
         }
         return self

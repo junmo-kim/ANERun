@@ -36,7 +36,7 @@ public struct Config: Sendable, Equatable {
                defaultValue: { "0" }, validate: integer(0...Int.max)),
         Option(name: "port", help: "listen port", defaultValue: { "18180" }, validate: integer(1...65535)),
         Option(name: "max-tokens", help: "longest text accepted, in model tokens; only the functions needed for this cap are loaded",
-               defaultValue: { "2048" }, validate: integer(1...32768)),
+               defaultValue: { "2048" }, validate: integer(1...131_072)),
         Option(name: "model-name", help: "model alias reported by the API (defaults to the selected model ID)", defaultValue: { "" },
                validate: { $0.isEmpty ? "must not be empty" : nil }),
         Option(name: "max-body", help: "request body limit in MiB", defaultValue: { "72" }, validate: integer(1...1024)),
@@ -172,7 +172,7 @@ public struct Config: Sendable, Equatable {
                     selected.modelResolutionError = error
                     return selected
                 }
-                guard model == .qwen3Embedding, error.reason == "model_missing" else { throw error }
+                guard model == .qwen3Embedding || !model.source.isPublished, error.reason == "model_missing" else { throw error }
                 throw ServiceError(error.kind, error.reason, error.message, param: error.param,
                                    hint: "install with `anerun models install --model \(model.rawValue) --from DIR`, "
                                        + "supply --repo and --revision, or pass --model-dir DIR")
@@ -252,7 +252,7 @@ public struct Config: Sendable, Equatable {
     public var limits: ServiceLimits {
         var limits = ServiceLimits()
         limits.maxTokens = maxTokens
-        if modelID == .qwen3Embedding { limits.shortTokens = 64 }
+        if modelID == .qwen3Embedding || modelID == .mistralMultimodalEmbed { limits.shortTokens = 64 }
         limits.maxInputs = int("max-inputs")
         limits.maxImages = int("max-images")
         limits.queryConcurrency = int("query-concurrency")

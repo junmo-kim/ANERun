@@ -8,6 +8,8 @@ public enum Vectors {
     static let pplxDimension = 1024
     static let pplxDimensionRange = 1...pplxDimension
     static let qwenDimensionRange = 32...1024
+    /// The model card describes no Matryoshka training, so only the full projection is served.
+    static let mistralDimension = 1024
     private static let pplxDimensions = Array(pplxDimensionRange.reversed())
     private static let qwenDimensions = Array(qwenDimensionRange.reversed())
 
@@ -17,6 +19,7 @@ public enum Vectors {
         case .embeddingGemma2: dimensions
         case .pplx: pplxDimensions
         case .qwen3Embedding: qwenDimensions
+        case .mistralMultimodalEmbed: [mistralDimension]
         }
     }
 
@@ -31,6 +34,7 @@ public enum Vectors {
         case .embeddingGemma2: allowed = "one of \(dimensions.map(String.init).joined(separator: ", "))"
         case .pplx: allowed = "an integer from 1 to \(pplxDimension)"
         case .qwen3Embedding: allowed = "an integer from \(qwenDimensionRange.lowerBound) to \(qwenDimensionRange.upperBound)"
+        case .mistralMultimodalEmbed: allowed = "\(mistralDimension)"
         }
         if let value, supportedDimensions(for: modelID).contains(value) { return value }
         throw .badRequest("invalid_dimensions", "dimensions must be \(allowed)", param: "dimensions")
@@ -61,7 +65,7 @@ public enum Vectors {
     public static func output(_ vector: [Float], to dimensions: Int, modelID: ModelID) -> [Float] {
         switch modelID {
         case .decision: preconditionFailure("Expected an embedding model")
-        case .embeddingGemma2, .qwen3Embedding:
+        case .embeddingGemma2, .qwen3Embedding, .mistralMultimodalEmbed:
             return truncated(vector, to: dimensions)
         case .pplx:
             return vector.prefix(dimensions).map(PPLXQuantization.code)
@@ -109,7 +113,8 @@ public enum InputType: String, Sendable, CaseIterable {
         switch modelID {
         case .decision: preconditionFailure("Expected an embedding model")
         case .embeddingGemma2: apply(text)
-        case .pplx: text
+        // The model card applies no prompt to either side.
+        case .pplx, .mistralMultimodalEmbed: text
         case .qwen3Embedding:
             self == .query ? "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:" + text : text
         }

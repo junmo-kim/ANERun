@@ -5,6 +5,8 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
     case embeddingGemma2
     case pplx
     case qwen3Embedding
+    /// The text tower of mistralai/Mistral-Multimodal-Embed-1B ("Clipstral").
+    case mistralMultimodalEmbed
     case decision(DecisionProfile)
 
     public var rawValue: String {
@@ -12,12 +14,13 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
         case .embeddingGemma2: return "embeddinggemma-2"
         case .pplx: return "pplx-embed-v1-0.6b"
         case .qwen3Embedding: return "qwen3-embedding-0.6b"
+        case .mistralMultimodalEmbed: return "mistral-multimodal-embed"
         case .decision(let profile): return profile.rawValue
         }
     }
 
     public static var allCases: [Self] {
-        [.embeddingGemma2, .pplx, .qwen3Embedding] + DecisionProfile.allCases.map(Self.decision)
+        [.embeddingGemma2, .pplx, .qwen3Embedding, .mistralMultimodalEmbed] + DecisionProfile.allCases.map(Self.decision)
     }
 
     public init?(rawValue: String) {
@@ -69,6 +72,7 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
         switch self {
         case .decision(let profile): return ModelSource(repository: profile.repository, revision: "UNPUBLISHED")
         case .embeddingGemma2: return .pinned
+        case .mistralMultimodalEmbed: return ModelSource(repository: "junmo-k/mistral-multimodal-embed-ane", revision: "UNPUBLISHED")
         case .qwen3Embedding:
             return ModelSource(repository: "junmo-k/qwen3-embedding-0.6b-ane", revision: "e3f5851431a491dd7a76436b82df048f798b2744",
                                manifestSHA256: "69c6571f9a726803f0d0b6edb055d372776e521d44e7b37d2c87ff89c55e4da8")
@@ -83,6 +87,8 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
         case .decision: return 1...32768 // Embedding token caps do not configure decision bundles.
         case .embeddingGemma2: return 2...8192
         case .pplx, .qwen3Embedding: return 1...32768
+        // <s> and </s> always stay, so a cap below two tokens could accept no text.
+        case .mistralMultimodalEmbed: return 2...131_072
         }
     }
 
@@ -94,6 +100,8 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
         pplx-embed-v1-0.6b downloads about 2.4 GB. The first local install at 2,048 tokens took about 1.5 minutes on M4.
         qwen3-embedding-0.6b returns normalized text embeddings (1024 dimensions by default, any width from 32 to 1024).
         Install it with --from DIR or an explicit --repo and --revision.
+        mistral-multimodal-embed returns normalized 1024-dimensional text embeddings for up to 131,072 tokens (2,048 by default).
+        Install it with --from DIR.
         """
     }
 }

@@ -8,7 +8,8 @@ public enum FakeRuntime {
         switch modelID {
         case .decision: preconditionFailure("Expected an embedding model")
         case .embeddingGemma2: return make(maxTokens: maxTokens)
-        case .pplx, .qwen3Embedding: return FakePPLXRuntime(maxTokens: maxTokens)
+        case .pplx, .qwen3Embedding, .mistralMultimodalEmbed:
+            return FakePPLXRuntime(maxTokens: maxTokens, range: modelID.tokenRange)
         }
     }
 
@@ -32,8 +33,7 @@ public enum FakeRuntime {
 private struct FakePPLXRuntime: EmbeddingRuntime {
     let info: RuntimeInfo
 
-    init(maxTokens: Int) {
-        let range = ModelID.pplx.tokenRange
+    init(maxTokens: Int, range: ClosedRange<Int>) {
         let limit = min(max(maxTokens, range.lowerBound), range.upperBound)
         info = RuntimeInfo(maxTokens: limit, maxImageTokens: 0, bucketLengths: [], backend: "fake")
     }
@@ -165,7 +165,7 @@ public struct ByteTokenizer: TextTokenizer {
 
     public func encodeForEmbedding(_ text: String, limit: Int) -> BoundedTokenization {
         if modelID != .embeddingGemma2 {
-            let count = text.utf8.count + (modelID == .qwen3Embedding ? 1 : 0)
+            let count = text.utf8.count + prefixIDs.count + suffixIDs.count
             if count > limit { return .tooLong(atLeast: count) }
         }
         return .ids(encode(text))
@@ -182,11 +182,18 @@ public struct ByteTokenizer: TextTokenizer {
     }
 
     public var maxBytesPerToken: Int? { 1 }
-    public var prefixIDs: [Int32] { modelID == .embeddingGemma2 ? [SpecialTokens.bos] : [] }
+    public var prefixIDs: [Int32] {
+        switch modelID {
+        case .embeddingGemma2: [SpecialTokens.bos]
+        case .mistralMultimodalEmbed: [MistralContract.bos]
+        default: []
+        }
+    }
     public var suffixIDs: [Int32] {
         switch modelID {
         case .embeddingGemma2: [SpecialTokens.eos]
         case .qwen3Embedding: [151643]
+        case .mistralMultimodalEmbed: [MistralContract.eos]
         default: []
         }
     }
@@ -194,13 +201,14 @@ public struct ByteTokenizer: TextTokenizer {
     /// It has no added tokens, so `parseSpecial` changes nothing.
     public func encode(_ text: String, addSpecial: Bool, parseSpecial: Bool) -> [Int32] {
         let ids = text.utf8.map { Int32($0) + 3 }
-        if addSpecial && modelID == .qwen3Embedding { return ids + [151643] }
-        return addSpecial && modelID == .embeddingGemma2 ? [SpecialTokens.bos] + ids + [SpecialTokens.eos] : ids
+        return addSpecial ? prefixIDs + ids + suffixIDs : ids
     }
 
     public func pieceBytes(_ id: Int32) -> [UInt8]? {
         switch id {
         case 151643 where modelID == .qwen3Embedding: return Array("<|endoftext|>".utf8)
+        case MistralContract.bos where modelID == .mistralMultimodalEmbed: return Array("<s>".utf8)
+        case MistralContract.eos where modelID == .mistralMultimodalEmbed: return Array("</s>".utf8)
         case SpecialTokens.pad where modelID == .embeddingGemma2: return Array("<pad>".utf8)
         case SpecialTokens.eos where modelID == .embeddingGemma2: return Array("<eos>".utf8)
         case SpecialTokens.bos where modelID == .embeddingGemma2: return Array("<bos>".utf8)

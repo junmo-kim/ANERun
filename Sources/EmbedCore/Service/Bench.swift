@@ -140,6 +140,12 @@ public enum Bench {
         }
         if options.breakdown, let runtime = service.runtime as? BucketTextRuntime {
             output["breakdown_ms"] = try await breakdown(runtime, service: service, router: router, image: options.image, log: log)
+        } else if service.modelID == .mistralMultimodalEmbed {
+            if options.buckets {
+                output["routes"] = .array(service.runtime.info.bucketLengths.map { length in
+                    ["length": .int(length), "implementation": length <= MistralContract.packedRows ? "packed" : "tiled"]
+                })
+            }
         } else if !service.modelID.supportsImages {
             let qwen = service.modelID == .qwen3Embedding
             let fusedLimit = qwen ? 64 : 8192
