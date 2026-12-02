@@ -28,7 +28,7 @@ Install the model that fits your task. Each command downloads a pinned source pa
 | [GLiDE-2B](https://huggingface.co/junmo-k/glide-2b-ane) | Text and structured state | 3.5 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
 | [GLiDE-9B](https://huggingface.co/junmo-k/glide-9b-ane) | Text and structured state | 15.88 GB | M5 Ultra Mac Studio (h17d) | Fastino Community License |
 
-A decision package installs only on the Neural Engine architecture it was verified on: `h16g` is the base M4 and `h17d` the M5 Ultra. M4 Pro and M4 Max, the M5, M5 Pro and M5 Max, and M1 to M3 use other architectures and are not supported yet. GLiDE-9B and Elephant-1 need more memory than the 16 GB M4 has, so they are packaged for the Mac Studio only. Embedding models use Core ML and are not tied to an architecture; they were measured on the M4, M5 Max and M5 Ultra.
+A decision package installs only on the Neural Engine architecture it was verified on: `h16g` is the base M4 and `h17d` the M5 Ultra. M4 Pro and M4 Max, the M5, M5 Pro and M5 Max, and M1 to M3 use other architectures and are not supported yet. GLiDE-9B and Elephant-1 are not yet verified on `h16g`: their packages (15.9 GB and 18.8 GB) need an M4 with 32 GB, and the test Mac has 16 GB. Embedding models use Core ML and are not tied to an architecture; they were measured on the M4, M5 Max and M5 Ultra.
 
 **Built with Fastino GLiDE.** See the linked model cards for licensing and comparisons with the original checkpoints. The Fastino Community License requires a separate agreement with Fastino for production commercial use by organizations above its annual revenue threshold.
 

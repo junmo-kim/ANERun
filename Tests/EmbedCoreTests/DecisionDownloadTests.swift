@@ -18,11 +18,12 @@ struct DecisionDownloadTests {
         #expect(error?.reason == "unpublished_model")
     }
 
-    /// Every decision model that fits the 16 GB M4 must install on both supported architectures.
-    @Test func everyDecisionModelCoversBothArchitecturesUnlessTooLargeForTheM4() {
-        let studioOnly: Set<ModelID> = [.decision(.glide9B), .decision(.elephant1)]
+    /// Every decision model must install on both supported architectures, except the two that still await an
+    /// h16g check on an M4 with 32 GB (the test Mac has 16 GB).
+    @Test func everyDecisionModelCoversBothArchitectures() {
+        let awaitingLargeM4: Set<ModelID> = [.decision(.glide9B), .decision(.elephant1)]
         for (model, sources) in DecisionDownload.pins {
-            let expected: Set<String> = studioOnly.contains(model) ? ["h17d"] : ["h16g", "h17d"]
+            let expected: Set<String> = awaitingLargeM4.contains(model) ? ["h17d"] : ["h16g", "h17d"]
             #expect(Set(sources.keys) == expected, "\(model.rawValue)")
         }
     }
