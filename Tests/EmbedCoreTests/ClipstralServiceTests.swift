@@ -7,7 +7,7 @@ import Testing
 
 /// mistral-multimodal-embed images and videos through the service, the OpenAI endpoint, MCP tools and QUERY, on the
 /// fake runtime (FakeClipstralVisionEncoder) with real decoding and preprocessing.
-@Suite("mistral-multimodal-embed images and videos (fake runtime)")
+@Suite("mistral-multimodal-embed images and videos (fake runtime)", .timeLimit(.minutes(3)))
 struct ClipstralServiceTests {
     static func service(limits: ServiceLimits = ServiceLimits(), vision: (any PooledVisionEncoder)? = FakeClipstralVisionEncoder())
         -> EmbeddingService
@@ -163,7 +163,7 @@ struct ClipstralServiceTests {
         let stdio = ToolContext(service: service, allowPaths: true), http = ToolContext(service: service, allowPaths: false)
         let video = try JSONValue.parse(try await Tools.call("embed_video", arguments: ["data": .string(clip.base64EncodedString())], context: http).jsonData())
         #expect(at(video["data"], 0)?["embedding"]?.arrayValue?.count == 1024 && video["dimensions"] == 1024)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("clipstral-\(UUID().uuidString).mp4")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("clipstral-\(UUID().uuidString).\(ClipstralVideo.fileExtension(of: clip))")
         try clip.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let fromPath = try JSONValue.parse(try await Tools.call("embed_video", arguments: ["path": .string(file.path)], context: stdio).jsonData())

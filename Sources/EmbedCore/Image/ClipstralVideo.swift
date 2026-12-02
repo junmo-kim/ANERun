@@ -57,19 +57,43 @@ public enum ClipstralVideo {
 
     /// The selected frames, each passed through `transform` right after it is decoded.
     static func decodeFrames<Frame>(url: URL, count: Int,
-                                    _ transform: ((rgb: [UInt8], width: Int, height: Int)) throws -> Frame) async throws
+                                    _ transform: @escaping ((rgb: [UInt8], width: Int, height: Int)) throws -> Frame) async throws
         -> [Frame]
     {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw ImageError.decode("no video track")
         }
+        let rotation = try await track.load(.preferredTransform)
+        let conversion = Conversion.of(try await track.load(.formatDescriptions).first)
+        // AVAssetReader's copyNextSampleBuffer() blocks until the decoder delivers; keep that off the cooperative pool
+        let work = BlockingWork { try readFrames(asset: asset, track: track, count: count, rotation: rotation,
+                                                 conversion: conversion, transform) }
+        return try await withCheckedThrowingContinuation { continuation in
+            decodeQueue.async { continuation.resume(with: Result { try work.run() }) }
+        }
+    }
+
+    /// Dedicated queue for the blocking AVAssetReader loops (concurrent: one stuck decode must not hold up the others).
+    static let decodeQueue = DispatchQueue(label: "anerun.clipstral.video-decode", qos: .userInitiated, attributes: .concurrent)
+
+    /// Wraps a non-Sendable blocking closure so it can cross to `decodeQueue`; it runs exactly once, on that queue.
+    private final class BlockingWork<Result>: @unchecked Sendable {
+        private let body: () throws -> Result
+        init(_ body: @escaping () throws -> Result) { self.body = body }
+        func run() throws -> Result { try body() }
+    }
+
+    /// The blocking part of the decode: count the samples, then read the selected frames. Runs on `decodeQueue`.
+    private static func readFrames<Frame>(asset: AVAsset, track: AVAssetTrack, count: Int, rotation: CGAffineTransform,
+                                          conversion: Conversion,
+                                          _ transform: ((rgb: [UInt8], width: Int, height: Int)) throws -> Frame) throws
+        -> [Frame]
+    {
         let total = try sampleCount(asset, track)
         guard total > 0 else { throw ImageError.decode("the video has no frames") }
         let indices = frameIndices(frameCount: total, count: count)
         let wanted = Set(indices)
-        let rotation = try await track.load(.preferredTransform)
-        let conversion = Conversion.of(try await track.load(.formatDescriptions).first)
 
         let reader = try AVAssetReader(asset: asset)
         // the decoder's own YCbCr planes, converted here the way FFmpeg does (VideoToolbox's RGB output interpolates

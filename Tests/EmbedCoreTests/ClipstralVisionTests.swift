@@ -2,6 +2,7 @@ import AVFoundation
 import CoreVideo
 import Foundation
 import Testing
+import VideoToolbox
 
 @testable import EmbedCore
 
@@ -137,7 +138,7 @@ struct ClipstralFakeEncoderTests {
     }
 }
 
-@Suite("Clipstral video frames")
+@Suite("Clipstral video frames", .timeLimit(.minutes(2)))
 struct ClipstralVideoTests {
     @Test func frameIndicesMatchNumpyLinspaceRound() {
         // np.linspace(0, n - 1, 16).round().astype(int)
@@ -152,24 +153,60 @@ struct ClipstralVideoTests {
         for (count, indices) in expected { #expect(ClipstralVideo.frameIndices(frameCount: count) == indices, "\(count)") }
     }
 
-    /// Writes an H.264 clip whose frame i is a flat colour that encodes i.
-    static func writeClip(frames: Int, width: Int, height: Int, rotated: Bool = false) async throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("clipstral-\(UUID().uuidString).mp4")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 4_000_000],
-        ])
+    enum Codec {
+        /// Motion-JPEG in a QuickTime file: a software codec, so it works on hosts without a hardware video engine.
+        case software
+        /// H.264 in an MP4 file: needs the hardware encoder and decoder (absent in GitHub's macOS VM runners).
+        case h264
+
+        var avCodec: AVVideoCodecType { self == .software ? .jpeg : .h264 }
+        var fileType: AVFileType { self == .software ? .mov : .mp4 }
+        var fileExtension: String { self == .software ? "mov" : "mp4" }
+    }
+
+    struct ClipError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// Whether this host can encode and decode H.264 in hardware. The H.264 cases are gated on this (not on CI):
+    /// VM runners have no media engine, where the AVAssetWriter/AVAssetReader H.264 paths stall instead of failing.
+    static let hardwareH264: Bool = {
+        guard VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) else { return false }
+        var list: CFArray?
+        guard VTCopyVideoEncoderList(nil, &list) == noErr, let encoders = list as? [[String: Any]] else { return false }
+        return encoders.contains {
+            ($0[kVTVideoEncoderList_CodecType as String] as? UInt32) == kCMVideoCodecType_H264
+                && ($0[kVTVideoEncoderList_IsHardwareAccelerated as String] as? Bool) == true
+        }
+    }()
+
+    /// Writes a clip whose frame i is a flat colour that encodes i. Every wait is bounded: a codec that never
+    /// progresses fails with a ClipError instead of hanging the run.
+    static func writeClip(frames: Int, width: Int, height: Int, rotated: Bool = false, codec: Codec = .software,
+                          timeout: Duration = .seconds(30)) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("clipstral-\(UUID().uuidString).\(codec.fileExtension)")
+        let writer = try AVAssetWriter(outputURL: url, fileType: codec.fileType)
+        var settings: [String: Any] = [AVVideoCodecKey: codec.avCodec, AVVideoWidthKey: width, AVVideoHeightKey: height]
+        if codec == .h264 { settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: 4_000_000] }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         if rotated { input.transform = CGAffineTransform(rotationAngle: .pi / 2) }
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
         ])
         writer.add(input)
-        #expect(writer.startWriting())
+        guard writer.startWriting() else { throw ClipError(description: "cannot start writing: \(String(describing: writer.error))") }
         writer.startSession(atSourceTime: .zero)
+        let deadline = ContinuousClock.now + timeout
         for i in 0..<frames {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+            while !input.isReadyForMoreMediaData {
+                if writer.status == .failed { throw ClipError(description: "\(codec) writer failed: \(String(describing: writer.error))") }
+                if ContinuousClock.now > deadline {
+                    writer.cancelWriting()
+                    throw ClipError(description: "\(codec) encoder not ready for frame \(i) of \(frames) within \(timeout)")
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
             let pixel = buffer!
@@ -188,21 +225,70 @@ struct ClipstralVideoTests {
             #expect(adaptor.append(pixel, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 25)))
         }
         input.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
+        let finished = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = Once(continuation)
+            writer.finishWriting { once.resume(true) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(Int(timeout.components.seconds))) { once.resume(false) }
+        }
+        guard finished else {
+            writer.cancelWriting()
+            throw ClipError(description: "\(codec) writer did not finish within \(timeout)")
+        }
+        guard writer.status == .completed else {
+            throw ClipError(description: "\(codec) writer ended \(writer.status.rawValue): \(String(describing: writer.error))")
+        }
         return url
+    }
+
+    /// Resumes its continuation at most once (the writer's completion and the timeout race).
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Bool, Never>?
+        init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+        func resume(_ value: Bool) {
+            lock.lock()
+            let c = continuation
+            continuation = nil
+            lock.unlock()
+            c?.resume(returning: value)
+        }
     }
 
     @Test func encodedBytesGoThroughAFileOfTheirContainerType() async throws {
         let url = try await Self.writeClip(frames: 20, width: 96, height: 64)
         defer { try? FileManager.default.removeItem(at: url) }
         let data = try Data(contentsOf: url)
-        #expect(ClipstralVideo.fileExtension(of: data) == "mp4")
+        #expect(ClipstralVideo.fileExtension(of: data) == "mov")
+        // an ISO base media file (MP4 brand) and anything unrecognised read as mp4
+        #expect(ClipstralVideo.fileExtension(of: Data([0, 0, 0, 20]) + Data("ftypisom".utf8)) == "mp4")
         #expect(ClipstralVideo.fileExtension(of: Data([0, 0, 0, 20]) + Data("ftypqt  ".utf8)) == "mov")
         #expect(ClipstralVideo.fileExtension(of: Data("x".utf8)) == "mp4")
         let frames = try await ClipstralVideo.prepare(data: data)
         #expect(frames.count == 16 && frames.allSatisfy { $0.width == 224 && $0.height == 168 })
         #expect(try await ClipstralVideo.prepare(url: url) == frames)
+    }
+
+    /// The MP4 + H.264 path, only where the host has a hardware H.264 encoder and decoder.
+    @Test(.enabled(if: ClipstralVideoTests.hardwareH264, "needs a hardware H.264 encoder and decoder"))
+    func h264InAnMP4GoesThroughAnMP4File() async throws {
+        let url = try await Self.writeClip(frames: 20, width: 96, height: 64, codec: .h264)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+        #expect(ClipstralVideo.fileExtension(of: data) == "mp4")
+        let frames = try await ClipstralVideo.prepare(data: data)
+        #expect(frames.count == 16 && frames.allSatisfy { $0.width == 224 && $0.height == 168 })
+        #expect(try await ClipstralVideo.prepare(url: url) == frames)
+    }
+
+    @Test(.enabled(if: ClipstralVideoTests.hardwareH264, "needs a hardware H.264 encoder and decoder"))
+    func h264FramesAndRotationDecodeInOrder() async throws {
+        let url = try await Self.writeClip(frames: 40, width: 128, height: 96, rotated: true, codec: .h264)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let frames = try await ClipstralVideo.decodeFrames(url: url)
+        #expect(frames.count == 16 && frames.allSatisfy { $0.width == 96 && $0.height == 128 })
+        for (frame, index) in zip(frames, ClipstralVideo.frameIndices(frameCount: 40)) {
+            #expect(abs(Int(frame.rgb[(10 * 96 + 48) * 3]) - 5 * index) <= 4, "frame \(index)")
+        }
     }
 
     @Test func decodesTheSelectedFramesInOrder() async throws {
@@ -228,6 +314,19 @@ struct ClipstralVideoTests {
         #expect(frames[15].width == 96 && frames[15].height == 128)
         #expect(abs(Int(frames[15].rgb[(10 * 96 + 48) * 3]) - 75) <= 4)
         #expect(Int(frames[15].rgb[(118 * 96 + 48) * 3]) <= 4)
+    }
+
+    /// Decodes running together must not starve each other or the rest of the run (the cooperative pool stays free).
+    @Test func concurrentDecodesDoNotBlockTheCooperativePool() async throws {
+        let url = try await Self.writeClip(frames: 20, width: 96, height: 64)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let results = try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<8 { group.addTask { try await ClipstralVideo.decodeFrames(url: url).count } }
+            var all: [Int] = []
+            for try await n in group { all.append(n) }
+            return all
+        }
+        #expect(results == Array(repeating: 16, count: 8))
     }
 
     @Test func colourConversionUsesTheClassicFixedPointCoefficients() {
