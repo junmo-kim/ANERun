@@ -244,13 +244,18 @@ public final class EmbeddingService: Sendable {
     private func embedPooledImages(_ images: [Data], vision: any PooledVisionEncoder) async throws(ServiceError)
         -> EmbeddingResult
     {
-        let prepared = try await prepareEach(images, kind: "image", Self.prepareClipstralImage)
-        let vectors = try await encodeEach(prepared) { try await vision.embed(image: $0) }
-        return EmbeddingResult(vectors: vectors, tokenCounts: prepared.map { $0.patches / 4 })
+        // The helpers throw untyped errors: Swift 6.1 (Xcode 16.4) crashes in IR generation on typed-throws async
+        // generic calls here. Every error they throw is already a ServiceError.
+        do {
+            let prepared = try await prepareEach(images, kind: "image", Self.prepareClipstralImage)
+            let vectors = try await encodeEach(prepared) { try await vision.embed(image: $0) }
+            return EmbeddingResult(vectors: vectors, tokenCounts: prepared.map { $0.patches / 4 })
+        } catch {
+            throw Self.map(error)
+        }
     }
 
-    /// An async function rather than a synchronous closure converted at the call: Swift 6.1 (Xcode 16.4) crashes
-    /// in IR generation on that conversion here.
+    /// Keyed image preparation for `prepareEach`.
     @Sendable private static func prepareClipstralImage(_ data: Data) async throws -> ClipstralPixels {
         try ClipstralImagePrep.prepare(data)
     }
@@ -272,15 +277,19 @@ public final class EmbeddingService: Sendable {
                                "input[\(big)] is \(videos[big].count) bytes; the limit is \(limits.maxVideoBytes)",
                                param: "input")
         }
-        let clips = try await prepareEach(videos, kind: "video") { try await ClipstralVideo.prepare(data: $0) }
-        let vectors = try await encodeEach(clips) { try await vision.embed(video: $0) }
-        return EmbeddingResult(vectors: vectors, tokenCounts: clips.map { $0.reduce(0) { $0 + $1.patches / 4 } })
+        do {
+            let clips = try await prepareEach(videos, kind: "video") { try await ClipstralVideo.prepare(data: $0) }
+            let vectors = try await encodeEach(clips) { try await vision.embed(video: $0) }
+            return EmbeddingResult(vectors: vectors, tokenCounts: clips.map { $0.reduce(0) { $0 + $1.patches / 4 } })
+        } catch {
+            throw Self.map(error)
+        }
     }
 
     /// Decodes every item on the image lane first, so a bad one fails the request before any model call.
     private func prepareEach<Item: Sendable>(_ inputs: [Data], kind: String,
                                              _ prepare: @escaping @Sendable (Data) async throws -> Item)
-        async throws(ServiceError) -> [Item]
+        async throws -> [Item]
     {
         var prepared = [Item?](repeating: nil, count: inputs.count)
         var failure: ServiceError?
@@ -312,7 +321,7 @@ public final class EmbeddingService: Sendable {
 
     /// One vision call per item, at most `limits.imageConcurrency` at a time.
     private func encodeEach<Item: Sendable>(_ items: [Item], _ encode: @escaping @Sendable (Item) async throws -> [Float])
-        async throws(ServiceError) -> [[Float]]
+        async throws -> [[Float]]
     {
         var vectors = [[Float]](repeating: [], count: items.count)
         do {
