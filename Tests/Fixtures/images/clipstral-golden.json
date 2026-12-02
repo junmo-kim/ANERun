@@ -1,0 +1,313 @@
+{
+ "generator": "mistralai/Mistral-Multimodal-Embed-1B image_transforms.py (sha256 b1c0e9097bd99bc6), opencv-python 5.1.0, torch 2.7.1, Pillow 13.0.0, numpy 2.5.4",
+ "cases": [
+  {
+   "file": "up_320x240.png",
+   "size": 448,
+   "source_width": 320,
+   "source_height": 240,
+   "source_sha256": "fedda56f0d567c5e9a7224100902841531576d7f6ec0b1e5078db3b3fb623bbd",
+   "width": 448,
+   "height": 336,
+   "resized_sha256": "0f905bc390e7a9ce5a6ef7a9b7f7b575d75d834f593ac25c52d841073d7d07df",
+   "normalized_sha256": "0b4d6df0f45ed76ca30a817ec04c5327a4a1ec6cd7a6ff821d92a6f668e6f420"
+  },
+  {
+   "file": "up_320x240.png",
+   "size": 224,
+   "source_width": 320,
+   "source_height": 240,
+   "source_sha256": "fedda56f0d567c5e9a7224100902841531576d7f6ec0b1e5078db3b3fb623bbd",
+   "width": 224,
+   "height": 168,
+   "resized_sha256": "b1afeab137b4cdd53e07f351c6851dc8e68a97a259734cb7929e245f4f77adcb",
+   "normalized_sha256": "34e07a4850d13877f16e784aaf37ed5f8e64dae7e27092f540c1f6c726c2faaf"
+  },
+  {
+   "file": "down_1600x1200.png",
+   "size": 448,
+   "source_width": 1600,
+   "source_height": 1200,
+   "source_sha256": "988f0993d330fe0524929d4cd050f726f6131225da4a9ece4ac21b6380bc52dd",
+   "width": 448,
+   "height": 336,
+   "resized_sha256": "9814916e12af4a4e55b75efe7b7744a5d5087507f15c001d2b2854c4c2eb7254",
+   "normalized_sha256": "898c32d0c1e0b374203e32e117785c323da0d637480a43fd0f875c7e278f63ea"
+  },
+  {
+   "file": "down_1600x1200.png",
+   "size": 224,
+   "source_width": 1600,
+   "source_height": 1200,
+   "source_sha256": "988f0993d330fe0524929d4cd050f726f6131225da4a9ece4ac21b6380bc52dd",
+   "width": 224,
+   "height": 168,
+   "resized_sha256": "8568b347dd98c83616981e3aa012385e2d48ca57fb3b7285e721dbcfd35707a9",
+   "normalized_sha256": "900add6a11fde426c373ed821971df6d0ab2efcc8e2daf1f3d5e8f50125b1d36"
+  },
+  {
+   "file": "tiny_1x1.png",
+   "size": 448,
+   "source_width": 1,
+   "source_height": 1,
+   "source_sha256": "c5cf75c89e8463ee22dc06f38ea058d4fe68411f698e08000138e54b9e99b7d3",
+   "width": 448,
+   "height": 448,
+   "resized_sha256": "6cf60b5eb4b117443f5e998e3bafb631977b1af73293a3273a7d7819fd660d52",
+   "normalized_sha256": "0f88774d1ab470fcd4517a40ce91b75deb21057fb0e8e56359c81c983a467b59"
+  },
+  {
+   "file": "tiny_1x1.png",
+   "size": 224,
+   "source_width": 1,
+   "source_height": 1,
+   "source_sha256": "c5cf75c89e8463ee22dc06f38ea058d4fe68411f698e08000138e54b9e99b7d3",
+   "width": 224,
+   "height": 224,
+   "resized_sha256": "b97a3ca076e585af4bfd5abd71231ecf09a1e0ccd7b621aa1ae4170afbc223b3",
+   "normalized_sha256": "412c6e37a053e674e973b2ded125f498d90f5a62ba0943a50da40119270f75bb"
+  },
+  {
+   "file": "strip_3000x10.png",
+   "size": 448,
+   "source_width": 3000,
+   "source_height": 10,
+   "source_sha256": "bbf8fee4df6785ce3d2f0953a61883fe57c03017456c7045347036d42545b3eb",
+   "width": 448,
+   "height": 28,
+   "resized_sha256": "07820415dc42f37f50a5a8a9aeb8f985cf5e55387ebd30513f94a8f4372261c0",
+   "normalized_sha256": "acd3d8305b2245c92b11e9cc5a41e708f2ee8c3880e4502b71008e17b792e7d3"
+  },
+  {
+   "file": "strip_3000x10.png",
+   "size": 224,
+   "source_width": 3000,
+   "source_height": 10,
+   "source_sha256": "bbf8fee4df6785ce3d2f0953a61883fe57c03017456c7045347036d42545b3eb",
+   "width": 224,
+   "height": 28,
+   "resized_sha256": "b5f70019e3fe25fcea649e69d8a59c8d0b828f41334502959ce13abcfe54aaa2",
+   "normalized_sha256": "91c00f26774af455e1576d917a921a6552426bb78266019068b3dd91f57c6d8e"
+  },
+  {
+   "file": "tall_10x3000.png",
+   "size": 448,
+   "source_width": 10,
+   "source_height": 3000,
+   "source_sha256": "6a65cfcef3596a7618d19403d902215960464fd99636b01214b07fa49f4da41c",
+   "width": 28,
+   "height": 448,
+   "resized_sha256": "d778e0a3ef82d248bf7f018b871cc6eb51e18eccf539c60c109f831088a11d14",
+   "normalized_sha256": "180bef11c3383f91451fcc599270ee55fcf9f3f3da4869ac06a0fc5adefed4e3"
+  },
+  {
+   "file": "tall_10x3000.png",
+   "size": 224,
+   "source_width": 10,
+   "source_height": 3000,
+   "source_sha256": "6a65cfcef3596a7618d19403d902215960464fd99636b01214b07fa49f4da41c",
+   "width": 28,
+   "height": 224,
+   "resized_sha256": "17f0adca2382012b9b5a42074fd3347e69171ba590cd23b387e15f9a6e7be6b1",
+   "normalized_sha256": "0564220795baf7f1ef823be65950441d2a96e1a9570523449819ae457737c438"
+  },
+  {
+   "file": "odd_47x1000.png",
+   "size": 448,
+   "source_width": 47,
+   "source_height": 1000,
+   "source_sha256": "0470865504699eb8b759e046dfe059943c5fb2adcd95069246326fab259765c6",
+   "width": 28,
+   "height": 448,
+   "resized_sha256": "cd5021d4023bef5b7d3fd0ebc6015626f6ea9a960c4506b9fa5cb67607bf5a62",
+   "normalized_sha256": "499d13afed9df65fb8b7965de4f2120e1132fdd73fbd9722954f521aae202abc"
+  },
+  {
+   "file": "odd_47x1000.png",
+   "size": 224,
+   "source_width": 47,
+   "source_height": 1000,
+   "source_sha256": "0470865504699eb8b759e046dfe059943c5fb2adcd95069246326fab259765c6",
+   "width": 28,
+   "height": 224,
+   "resized_sha256": "b9092fcc1c5e750d41f54c4ca4911c54d8cac415a5711773dbbf59fdcb76aea4",
+   "normalized_sha256": "787ed25243190c367a6d20754e5773f05d4194b5a04ebe8a735dbfcdc87dd995"
+  },
+  {
+   "file": "exact_960x672.png",
+   "size": 448,
+   "source_width": 960,
+   "source_height": 672,
+   "source_sha256": "985af81632328056188eb3bf2fedb74d8cf412fbd8e16e94941c7955dacadd63",
+   "width": 448,
+   "height": 336,
+   "resized_sha256": "b762aa41961939e792ae2540e145230f99ddfa45e73dd5af227247157a491c01",
+   "normalized_sha256": "dc354abe1499c4e7b3ae6c4271d9791c4a6eb0823b77200408def09867d71dba"
+  },
+  {
+   "file": "exact_960x672.png",
+   "size": 224,
+   "source_width": 960,
+   "source_height": 672,
+   "source_sha256": "985af81632328056188eb3bf2fedb74d8cf412fbd8e16e94941c7955dacadd63",
+   "width": 224,
+   "height": 168,
+   "resized_sha256": "12047a387569bf4c5a51818acecac15270fdc913e9484fc57e69b83cccaebde9",
+   "normalized_sha256": "5adb4f60d924c7c66f00fd132433fa8899fcb56700b3384bb09c19e5a1407e32"
+  },
+  {
+   "file": "noise_97x61.png",
+   "size": 448,
+   "source_width": 97,
+   "source_height": 61,
+   "source_sha256": "258b27a624e2507446b05e788ea9355d1b33b11315596c5008f670e0b143ad1a",
+   "width": 448,
+   "height": 308,
+   "resized_sha256": "9e095ce47e6b2a409f497c70cc699b6ee6a42cc77a5fb1c27523f624ccee949f",
+   "normalized_sha256": "25708711660f3a81f120312efac2333b4f2bbddc2e0a5ac4d270ab3ef49b8d03"
+  },
+  {
+   "file": "noise_97x61.png",
+   "size": 224,
+   "source_width": 97,
+   "source_height": 61,
+   "source_sha256": "258b27a624e2507446b05e788ea9355d1b33b11315596c5008f670e0b143ad1a",
+   "width": 224,
+   "height": 168,
+   "resized_sha256": "b021fdc6755678a1c938f769db603f5878d125421e17efbd6ebd5e15d1c0eb90",
+   "normalized_sha256": "9b9ea559f7d08a4df92584ccb0f3ac2592c8e3abc7b86a62b6b43654611c3c6f"
+  },
+  {
+   "file": "noise_401x299.jpg",
+   "size": 448,
+   "source_width": 401,
+   "source_height": 299,
+   "source_sha256": "8a2638a0e8c0c5e62c6eaa7de5d8b071c65224f391fc9759ac59fe0401cd2b27",
+   "width": 448,
+   "height": 336,
+   "resized_sha256": "68db32bdd2b79bbf8bb4cf35f24c20ebb49a3bd240a67dac293396cbaba29846",
+   "normalized_sha256": "071d889f39ed136dea8fff9422c44389aef79edd4080e1d185d8f540322b5cad"
+  },
+  {
+   "file": "noise_401x299.jpg",
+   "size": 224,
+   "source_width": 401,
+   "source_height": 299,
+   "source_sha256": "8a2638a0e8c0c5e62c6eaa7de5d8b071c65224f391fc9759ac59fe0401cd2b27",
+   "width": 224,
+   "height": 168,
+   "resized_sha256": "bb7c224ae1563d083096d5f371a687be01501c2b7b02a027f00ac1dd39c97b92",
+   "normalized_sha256": "4897644d9a8085541b4f886dc972ba54fb45b706ce962257cb37dfcdab485c30"
+  },
+  {
+   "file": "rgb_97x61_s2_b.jpg",
+   "size": 448,
+   "source_width": 97,
+   "source_height": 61,
+   "source_sha256": "3e6a7640787a08735e63691121473575e89affe5aff75701620bf24dc42fc657",
+   "width": 448,
+   "height": 308,
+   "resized_sha256": "df106340062676d7d7a95285a11c1849252dc5df22960399470580052e845b01",
+   "normalized_sha256": "1936219b25fa2ba51a6513288f56cc4b381db23c391704fc59a3ddfd14ffa9eb"
+  },
+  {
+   "file": "rgb_97x61_s2_b.jpg",
+   "size": 224,
+   "source_width": 97,
+   "source_height": 61,
+   "source_sha256": "3e6a7640787a08735e63691121473575e89affe5aff75701620bf24dc42fc657",
+   "width": 224,
+   "height": 168,
+   "resized_sha256": "bde84a0bdc102a5582928d151744de6da47960fe091659bf66b5a48479bee7f9",
+   "normalized_sha256": "67e4e3fd64b852c881e590e6a1ba78302dab79b14375531e2f96d2a97bb143ef"
+  },
+  {
+   "file": "rgb_301x3_s0_p.jpg",
+   "size": 448,
+   "source_width": 301,
+   "source_height": 3,
+   "source_sha256": "7b295125c5633cd2bc78200f92b29dbf8ad4d5b190ea364beec6e933f90c8147",
+   "width": 448,
+   "height": 28,
+   "resized_sha256": "b1ce5c17fe542a955e5485b42c203fa22c808fc76a423d6912c95f406a13c14f",
+   "normalized_sha256": "2db796dcaf95e0b1aa92b31f01f69a4dbb7f93450d15e734bba440fad36ec98a"
+  },
+  {
+   "file": "rgb_301x3_s0_p.jpg",
+   "size": 224,
+   "source_width": 301,
+   "source_height": 3,
+   "source_sha256": "7b295125c5633cd2bc78200f92b29dbf8ad4d5b190ea364beec6e933f90c8147",
+   "width": 224,
+   "height": 28,
+   "resized_sha256": "9a4380f50b64a05232bae873bd5ab9fc12df2c2ff12a00c2af4bcbf9eee20f0e",
+   "normalized_sha256": "4a544042326cad06079f86322fb86dc3a91e134c42620192481ea2743a56b89f"
+  },
+  {
+   "file": "grey_b.jpg",
+   "size": 448,
+   "source_width": 57,
+   "source_height": 29,
+   "source_sha256": "799ccb6cd7f95c013604391218192d7eecb8a97ff1e425e1c9601bd0699cbb65",
+   "width": 448,
+   "height": 252,
+   "resized_sha256": "53108339ecd8d508fab80c46790f4eb26398817dcc23f3130770f18826e77fe5",
+   "normalized_sha256": "2d1e44082e954921bc0b9bcd18d3ee5b81f4eb979f2a800ea62cfa9104d463c3"
+  },
+  {
+   "file": "grey_b.jpg",
+   "size": 224,
+   "source_width": 57,
+   "source_height": 29,
+   "source_sha256": "799ccb6cd7f95c013604391218192d7eecb8a97ff1e425e1c9601bd0699cbb65",
+   "width": 224,
+   "height": 140,
+   "resized_sha256": "7cbbf53a0eaa7cb875c2bb4c72ab141c662cca44892cee404932e694e83b0c95",
+   "normalized_sha256": "03ddbc4b525b814aa30385f8d1a04b40f9a13beb8569592dab49ccba47bc02a6"
+  },
+  {
+   "file": "even_896x448.png",
+   "size": 448,
+   "source_width": 896,
+   "source_height": 448,
+   "source_sha256": "3c93e68c7b62dc243617a4f0f444593e123bb58f1c95e519810ac81a63af6c46",
+   "width": 448,
+   "height": 224,
+   "resized_sha256": "68a4ac898bd4f135a5ba71d529256dbfab7c7237fefe1037a01aee0d6a1f7423",
+   "normalized_sha256": "39b29fd4623c1e6ee2961044440f50fe6856fc0b526ca4373bc39a3b520b049d"
+  },
+  {
+   "file": "even_896x448.png",
+   "size": 224,
+   "source_width": 896,
+   "source_height": 448,
+   "source_sha256": "3c93e68c7b62dc243617a4f0f444593e123bb58f1c95e519810ac81a63af6c46",
+   "width": 224,
+   "height": 112,
+   "resized_sha256": "4b919da9bea18a6261319f66917f2409c761481847e3ffb85dc254a4987fc607",
+   "normalized_sha256": "a9c5247e7d855d8c61f9e700ad40db69ac5cc00ac7a8992d9f5fd8264e4cc0a2"
+  },
+  {
+   "file": "same_448x336.png",
+   "size": 448,
+   "source_width": 448,
+   "source_height": 336,
+   "source_sha256": "e549b0a5d3f879305d17994195455d0734816fd7c004cc9d6d84870ef2d31d98",
+   "width": 448,
+   "height": 336,
+   "resized_sha256": "41bccd48be1d3a696bee9c6a3e583d8c19865eabd33495c8f07f3ae777870075",
+   "normalized_sha256": "2edcb87f4466e195447e04fed32ad1d0b43861b0ed3403d36ab77b51b639ee9f"
+  },
+  {
+   "file": "same_448x336.png",
+   "size": 224,
+   "source_width": 448,
+   "source_height": 336,
+   "source_sha256": "e549b0a5d3f879305d17994195455d0734816fd7c004cc9d6d84870ef2d31d98",
+   "width": 224,
+   "height": 168,
+   "resized_sha256": "bb50fa27c6149ebc06398ddd5277e5e0e0a51477c30110a08a5f3207f42c66be",
+   "normalized_sha256": "8033c2701a7a0bdf7c47ff3b3c69fe6fd6d05b68fcc7795a9f6fad8594fc7930"
+  }
+ ]
+}
