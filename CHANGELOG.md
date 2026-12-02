@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.4
+
+[GLiDE-0.8B](https://huggingface.co/junmo-k/glide-0.8b-ane) is the fastest decision model: `anerun models install --model glide-0.8b` on the M4 Mac mini (h16g) or the M5 Ultra Mac Studio (h17d). A warm server answered short inputs in 119 ms on the M4 and 99 ms on the Mac Studio (median). On the 52 English and Korean test inputs every answer matched the original model run in FP32, and candidate probabilities differed by at most 0.0053.
+
+The [GLiDE-9B](https://huggingface.co/junmo-k/glide-9b-ane) package moves to the precision changes of GLiDE-2B. On the same inputs its largest difference from the original fell from 0.019 to 0.0024, with unchanged latency. The changed graph first crashed the Neural Engine's large-model compiler on the Mac Studio. The cause and the fix are in [the measurements](docs/PERFORMANCE.md#glide-9b). Reinstall with `anerun models install --model glide-9b`.
+
+GLiDE is distributed under the Fastino Community License, which requires a separate agreement for production commercial use above its revenue threshold.
+
 ## v0.3.3
 
 [GLiDE-2B](https://huggingface.co/junmo-k/glide-2b-ane) brings fast local decisions to the M4 Mac mini (h16g) on macOS 27: `anerun models install --model glide-2b`. The package accepts prompts of up to 4,096 tokens. On 52 English and Korean test inputs of 69–3,105 tokens, every answer matched the original model run in FP32, and candidate probabilities differed by at most 0.0036. A warm server answered short inputs in 143 ms (median). GLiDE is distributed under the Fastino Community License, which requires a separate agreement for production commercial use above its revenue threshold.
