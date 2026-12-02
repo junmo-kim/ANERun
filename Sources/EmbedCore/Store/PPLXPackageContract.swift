@@ -155,6 +155,24 @@ public struct PPLXPackageContract: Sendable, Equatable {
         return functions
     }
 
+    /// The routes of a text at this cap, shortest first: the longest text each serves and the functions it needs
+    /// (the same grouping the loader self-tests). A one-off load takes the first route that holds its longest text.
+    public func textRoutes(for maxTokens: Int) -> [(length: Int, functions: [String])] {
+        let required = requiredFunctions(for: maxTokens)
+        if model == .mistralMultimodalEmbed {
+            var routes = required.filter { $0.role == .packed }.map { (length: $0.length!, functions: [$0.function]) }
+            let tiled = required.filter { $0.role == .pre || $0.role == .post || $0.role == .window }.map(\.function)
+            if !tiled.isEmpty { routes.append((length: maxTokens, functions: tiled)) }
+            return routes
+        }
+        let fusedLimit = model == .qwen3Embedding ? 64 : 8192
+        return Set(required.compactMap(\.length)).sorted().map { length in
+            (length: length, functions: required.filter {
+                $0.length == length || (length > fusedLimit && ($0.role == .pre || $0.role == .post))
+            }.map(\.function))
+        }
+    }
+
     /// The text packages for the cap, then the vision package when there is one (it serves at every cap).
     public func requiredPackages(for maxTokens: Int) -> [String] {
         Self.packages(for: requiredFunctions(for: maxTokens)) + (hasVision ? [ClipstralVisionContract.package] : [])

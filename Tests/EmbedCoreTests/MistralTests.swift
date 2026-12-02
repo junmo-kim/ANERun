@@ -73,6 +73,98 @@ struct MistralTests {
         #expect(Manifest.Problem(path: "ClipstralVision.mlpackage/Manifest.json", issue: "missing").sourcePackage == "ClipstralVision")
     }
 
+    // MARK: One-off loads
+
+    private static func manifest(vision: Bool = true) throws -> Manifest {
+        var root = Self.root
+        if vision { root["vision"] = Self.vision() }
+        let files = Self.files + (vision ? Self.visionFiles : [])
+        root["files"] = .array(files.map { ["path": .string($0.path), "size": .int($0.size), "sha256": .string($0.sha256)] })
+        return try Manifest.parse(JSONValue.object(root).jsonData())
+    }
+
+    @Test func plansTheFunctionsAOneOffRequestNeeds() throws {
+        let manifest = try Self.manifest()
+        let layers = (0..<14).flatMap { ["pre\($0)", "post\($0)"] }
+        var plan = try #require(LoadPlan.make(for: LoadNeed(textTokens: 100), model: .mistralMultimodalEmbed, manifest: manifest,
+                                              maxTokens: 2048))
+        #expect(plan.text == [["embed_256"], ["embed_512"], ["embed_1024"], ["embed_2048"]])
+        #expect(plan.selection == ["embed_256"])
+        plan = try #require(LoadPlan.make(for: LoadNeed(textTokens: 100), model: .mistralMultimodalEmbed, manifest: manifest,
+                                          maxTokens: 8192))
+        #expect(plan.text.last == Set(layers + ["attn_Q2048_K2048", "attn_Q2048_K8192"]))
+        plan = try #require(LoadPlan.make(for: LoadNeed(textTokens: 5000), model: .mistralMultimodalEmbed, manifest: manifest,
+                                          maxTokens: 8192))
+        #expect(plan.text == [Set(layers + ["attn_Q2048_K2048", "attn_Q2048_K8192"])])
+        // An image needs only its bucket (and larger ones as fallbacks); a video the frame and temporal functions.
+        plan = try #require(LoadPlan.make(for: LoadNeed(images: [576, 100], video: true), model: .mistralMultimodalEmbed,
+                                          manifest: manifest, maxTokens: 2048))
+        #expect(plan.text.isEmpty && plan.image == [["image_768"], ["image_1024"]])
+        #expect(plan.selection == ["image_768", "frames16", "temporal"])
+        #expect(LoadPlan.make(for: LoadNeed(images: [100]), model: .mistralMultimodalEmbed, manifest: try Self.manifest(vision: false),
+                              maxTokens: 2048) == nil)
+        #expect(LoadPlan.make(for: LoadNeed(), model: .mistralMultimodalEmbed, manifest: manifest, maxTokens: 2048) == nil)
+    }
+
+    @Test func plansEmbeddingGemmaTextsAndImages() throws {
+        // EmbeddingGemma 2 has no contract manifest; its plan comes from the bucket and vision functions.
+        let manifest = try Manifest.parse(Data(#"{"name": "embeddinggemma-2-ane", "files": []}"#.utf8))
+        let plan = try #require(LoadPlan.make(for: LoadNeed(textTokens: 100, images: [280]), model: .embeddingGemma2,
+                                              manifest: manifest, maxTokens: 2048))
+        #expect(plan.text.first == ["embed_128"])
+        #expect(plan.image.first == ["vision_280", "embed_512"])
+        #expect(plan.selection == ["embed_128", "vision_280", "embed_512"])
+        #expect(LoadPlan.make(for: LoadNeed(textTokens: 3000), model: .embeddingGemma2, manifest: manifest, maxTokens: 8192) == nil)
+    }
+
+    /// A runtime that serves what a selection's passing functions serve, for the fallback loop.
+    private struct SelectionRuntime: EmbeddingRuntime {
+        let info: RuntimeInfo
+        init(_ passing: Set<String>) {
+            let packed = passing.compactMap { $0.hasPrefix("embed_") ? Int($0.dropFirst(6)) : nil }.max() ?? 0
+            let image = passing.compactMap { $0.hasPrefix("image_") ? Int($0.dropFirst(6)) : nil }.max() ?? 0
+            let video = passing.isSuperset(of: ["frames16", "temporal"])
+            info = RuntimeInfo(maxTokens: packed, maxImageTokens: image / 4, maxVideoFrames: video ? 16 : 0, bucketLengths: [],
+                               backend: "test")
+        }
+        func embed(tokenized texts: [[Int32]]) async throws -> [[Float]] { [] }
+        func embed(images: [PreparedImage]) async throws -> [[Float]] { [] }
+        func warm() async throws {}
+    }
+
+    @Test func aFunctionThatFailsItsSelfTestFallsBackToTheNextRoute() async throws {
+        let manifest = try Self.manifest()
+        let config = try Config(flags: ["max-tokens": "2048"], environment: [:])
+        let need = LoadNeed(textTokens: 100, images: [576])
+        let plan = try #require(LoadPlan.make(for: need, model: .mistralMultimodalEmbed, manifest: manifest, maxTokens: 2048))
+        let attempts = Attempts()
+        func run(failing: Set<String>, throwing: Bool = false) async throws -> [Set<String>?] {
+            await attempts.reset()
+            _ = try await ModelLoader.load(config, need: need, plan: plan, log: { _ in }) { config throws(ServiceError) in
+                await attempts.add(config.loadOnly)
+                if throwing, await attempts.count == 1 {
+                    throw ServiceError(.unavailable, "selftest_failed", "every text function failed the self-test")
+                }
+                let selected = config.loadOnly ?? ["embed_2048", "image_1024", "frames16", "temporal"]
+                let service = EmbeddingService(tokenizer: ByteTokenizer(modelID: .mistralMultimodalEmbed),
+                                               runtime: SelectionRuntime(selected.subtracting(failing)), modelID: .mistralMultimodalEmbed)
+                return (service, LoadReport())
+            }
+            return await attempts.all
+        }
+        // Everything passes: one load of the two needed functions.
+        #expect(try await run(failing: []) == [["embed_256", "image_768"]])
+        // embed_256 fails its self-test: the next load takes embed_512 (the image's bucket is loaded and tested again).
+        #expect(try await run(failing: ["embed_256"]) == [["embed_256", "image_768"], ["embed_512", "image_768"]])
+        // Both kinds fail at first.
+        #expect(try await run(failing: ["embed_256", "image_768"]) == [["embed_256", "image_768"], ["embed_512", "image_1024"]])
+        // No candidate serves the text: everything the cap needs loads, as without a plan.
+        let all = ["embed_256", "embed_512", "embed_1024", "embed_2048"]
+        #expect(try await run(failing: Set(all)).last == .some(nil))
+        // A load that fails outright moves every kind on.
+        #expect(try await run(failing: [], throwing: true) == [["embed_256", "image_768"], ["embed_512", "image_1024"]])
+    }
+
     /// The `vision` section clipstral_vision.py writes (functions as coremltools reports them).
     private static func vision(frames: Int = 16, patches: Int = 1024, package: String = "ClipstralVision",
                                revision: String = "4d0e936674cff0439f1727058fcf98fc15066090") -> JSONValue
@@ -349,3 +441,11 @@ private struct SplitMix {
 }
 
 private func / (lhs: [Float], rhs: Float) -> [Float] { lhs.map { $0 / rhs } }
+
+/// The selections the fallback loop loaded, in order.
+private actor Attempts {
+    private(set) var all: [Set<String>?] = []
+    var count: Int { all.count }
+    func add(_ selection: Set<String>?) { all.append(selection) }
+    func reset() { all = [] }
+}

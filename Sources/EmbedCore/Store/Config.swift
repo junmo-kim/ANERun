@@ -81,6 +81,16 @@ public struct Config: Sendable, Equatable {
     /// True when resolvedModelDirectory is the store's active revision for the selected model (not an install target).
     private var resolvedFromActiveRevision = false
     var modelResolutionError: ServiceError?
+    /// A one-off command's selection (ModelLoader.load(_:need:)): only these model functions are loaded and
+    /// self-tested. nil loads everything the cap needs.
+    public internal(set) var loadOnly: Set<String>?
+
+    /// The same configuration loading only `functions`.
+    func loadingOnly(_ functions: Set<String>?) -> Config {
+        var copy = self
+        copy.loadOnly = functions
+        return copy
+    }
 
     /// Resolves every option from `flags` (name without dashes -> value) and `environment`.
     public init(flags: [String: String] = [:], environment: [String: String] = ProcessInfo.processInfo.environment)

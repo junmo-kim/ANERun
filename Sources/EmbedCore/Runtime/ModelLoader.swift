@@ -71,17 +71,23 @@ public enum ModelLoader {
             let tokenizer = try makeTokenizer(model, from: tokenizerURL)
             let table = try TokenTable(contentsOf: directory.appendingPathComponent(ModelLayout.tokenTable))
             let compiledText = try await compiledModelURL(textModel)
-            var buckets = try await CoreMLBucketRunner.load(from: compiledText, maxTokens: config.maxTokens)
+            let only = config.loadOnly
+            var buckets = try await CoreMLBucketRunner.load(from: compiledText, maxTokens: config.maxTokens, only: only)
             var long: CoreMLLongRunner?
             let longLengths = WindowContract.longLengths(forMaxTokens: config.maxTokens)
+                .filter { only?.contains(WindowContract.longName($0)) ?? true }
             if !longLengths.isEmpty {
                 log("loading the long-text functions for up to \(longLengths.last!) tokens")
                 long = try await CoreMLLongRunner.load(from: compiledText, lengths: longLengths)
             }
             var vision: CoreMLVisionEncoder?
-            if let visionModel = ModelLayout.model(ModelLayout.visionModel, in: directory) {
+            let budgets = CoreMLVisionEncoder.allBudgets.filter { only?.contains("vision_\($0)") ?? true }
+            if budgets.isEmpty {
+                // A one-off text request (loadOnly): no vision function is needed.
+            } else if let visionModel = ModelLayout.model(ModelLayout.visionModel, in: directory) {
                 vision = try await CoreMLVisionEncoder.load(
-                    model: visionModel, positionTable: directory.appendingPathComponent(ModelLayout.positionTable))
+                    model: visionModel, positionTable: directory.appendingPathComponent(ModelLayout.positionTable),
+                    budgets: budgets)
             } else {
                 log("no vision model: image inputs are rejected")
             }
@@ -125,11 +131,11 @@ public enum ModelLoader {
                                             functions: report.functions, notServed: notServed,
                                             selfTestSkipped: suite == nil, warmed: report.selfTest != nil)
             // Whatever was dropped, say what the limits are now.
-            if runtime.info.maxTokens < config.maxTokens {
+            if only == nil, runtime.info.maxTokens < config.maxTokens {
                 log("texts are limited to \(runtime.info.maxTokens) tokens (--max-tokens \(config.maxTokens)): "
                     + "\(notServed.joined(separator: ", ")) not served")
             }
-            if runtime.info.maxImageTokens < loadedImageTokens {
+            if only == nil, runtime.info.maxImageTokens < loadedImageTokens {
                 log("images are limited to \(runtime.info.maxImageTokens) soft tokens (0: no images): "
                     + "\(notServed.filter { $0.hasPrefix("vision_") }.joined(separator: ", ")) not served")
             }

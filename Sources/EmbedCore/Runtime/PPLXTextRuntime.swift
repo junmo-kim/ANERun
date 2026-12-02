@@ -120,14 +120,17 @@ extension ModelLoader {
         var effectiveMaxTokens = 0
         var report: SelfTestReport?
         defer {
+            // A one-off load of selected functions (loadOnly) leaves the recorded warm state alone.
             if !Task.isCancelled {
                 let now = Date()
                 let warm = WarmState(osBuild: operatingSystemBuild, binaryVersion: aneembedVersion,
                                      manifestSHA256: manifest.sha256, maxTokens: effectiveMaxTokens,
                                      functions: functions, warmedAt: now,
                                      seconds: (now.timeIntervalSince(started) * 10).rounded() / 10, selfTest: report)
-                do { try warm.recordCapability(requestedMaxTokens: config.maxTokens, in: directory) }
-                catch { log("could not record warm state: \(error)") }
+                if config.loadOnly == nil {
+                    do { try warm.recordCapability(requestedMaxTokens: config.maxTokens, in: directory) }
+                    catch { log("could not record warm state: \(error)") }
+                }
                 if let report { log("\(contract.model.rawValue) self-test: \(report.summary)") }
             }
         }
@@ -147,7 +150,7 @@ extension ModelLoader {
                                hint: "run anerun models verify --model \(contract.model.rawValue)")
         }
 
-        let required = contract.requiredFunctions(for: config.maxTokens)
+        let required = contract.requiredFunctions(for: config.maxTokens).filter { config.loadOnly?.contains($0.function) ?? true }
         let lengths = Set(required.compactMap(\.length)).sorted()
         let (loaded, failures) = await PPLXCoreMLRunner.load(required, from: directory, unavailablePackages: unavailablePackages)
         let testStart = Date()
@@ -210,7 +213,7 @@ extension ModelLoader {
                                       maxTokens: config.maxTokens, functions: functions,
                                       notServed: required.map(\.function).filter { !serving.contains($0) },
                                       skipped: config.skipSelfTest, causal: causal)
-        if runtime.info.maxTokens < config.maxTokens {
+        if config.loadOnly == nil, runtime.info.maxTokens < config.maxTokens {
             log("\(contract.model.rawValue) max context reduced to \(runtime.info.maxTokens) after validating the loaded functions")
         }
         let service = EmbeddingService(tokenizer: tokenizer, runtime: runtime, limits: config.limits,

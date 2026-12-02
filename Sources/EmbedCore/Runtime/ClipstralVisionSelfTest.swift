@@ -25,8 +25,10 @@ public enum ClipstralVisionSelfTest {
     }
 
     /// Runs every case in `directory` through `encoder`. The video case reports one result for frames16 and one
-    /// for temporal (the chain passes or fails as a whole).
-    public static func run(encoder: any PooledVisionEncoder, directory: URL) async throws -> [SelfTestResult] {
+    /// for temporal (the chain passes or fails as a whole). With `functions`, only the cases of those functions run.
+    public static func run(encoder: any PooledVisionEncoder, directory: URL, functions loaded: Set<String>? = nil)
+        async throws -> [SelfTestResult]
+    {
         let root = try JSONValue.parse(Data(contentsOf: directory.appendingPathComponent(jsonFile)))
         guard root["format"]?.stringValue == "anerun-clipstral-vision-selftest/1", let tests = root["tests"]?.arrayValue,
             let binName = root["bin"]?.stringValue, let minCos = root["tolerance"]?["min_cos"]?.doubleValue
@@ -45,6 +47,7 @@ public enum ClipstralVisionSelfTest {
             let functions = image.map {
                 [ClipstralVision.imageFunction(ClipstralVision.imageBucket(patches: $0.patches) ?? $0.patches)]
             } ?? [ClipstralVision.framesFunction, ClipstralVision.temporalFunction]
+            if let loaded, !Set(functions).isSubset(of: loaded) { continue }
             var cosine = 0.0, failure: String?
             do {
                 let vector: [Float]

@@ -181,13 +181,13 @@ public final class CoreMLBucketRunner: BucketFunctionRunner, @unchecked Sendable
     public var functionNames: [String] { lengths.map(BucketContract.functionName(forLength:)) }
 
     /// Loads every packing function (embed_S, winp) up to the smallest one that holds `maxTokens` (at most 2048).
-    public static func load(from url: URL, maxTokens: Int, computeUnits: MLComputeUnits = .cpuAndNeuralEngine)
-        async throws -> CoreMLBucketRunner
+    /// With `only`, just the functions it names.
+    public static func load(from url: URL, maxTokens: Int, only: Set<String>? = nil,
+                            computeUnits: MLComputeUnits = .cpuAndNeuralEngine) async throws -> CoreMLBucketRunner
     {
         let compiled = try await compiledModelURL(url)
-        let models = try await loadFunctions(
-            compiled, lengths(forMaxTokens: maxTokens).map { ($0, BucketContract.functionName(forLength: $0)) },
-            computeUnits: computeUnits)
+        let names = lengths(forMaxTokens: maxTokens).map { ($0, BucketContract.functionName(forLength: $0)) }
+        let models = try await loadFunctions(compiled, names.filter { only?.contains($0.1) ?? true }, computeUnits: computeUnits)
         for (length, model) in models { try check(model, length: length) }
         return CoreMLBucketRunner(models: models)
     }
@@ -457,14 +457,15 @@ public final class CoreMLVisionEncoder: VisionEncoder, @unchecked Sendable {
 
     public var functionNames: [String] { budgets.map { "vision_\($0)" } }
 
-    public static func load(model url: URL, positionTable: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine)
-        async throws -> CoreMLVisionEncoder
+    /// With `budgets`, just those functions.
+    public static func load(model url: URL, positionTable: URL, budgets: [Int] = allBudgets,
+                            computeUnits: MLComputeUnits = .cpuAndNeuralEngine) async throws -> CoreMLVisionEncoder
     {
         guard let table = try? Data(contentsOf: positionTable, options: .alwaysMapped),
             table.count == 2 * tableRows * patchWidth * 2
         else { throw RuntimeError.model("missing or malformed \(positionTable.lastPathComponent)") }
         let compiled = try await compiledModelURL(url)
-        let models = try await loadFunctions(compiled, allBudgets.map { ($0, "vision_\($0)") }, computeUnits: computeUnits)
+        let models = try await loadFunctions(compiled, budgets.map { ($0, "vision_\($0)") }, computeUnits: computeUnits)
         for (budget, model) in models { try check(model, budget: budget) }
         return CoreMLVisionEncoder(models: models, positionTable: table)
     }

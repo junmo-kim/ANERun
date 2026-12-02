@@ -163,7 +163,14 @@ struct EmbedCommand: Command {
         if (!images.isEmpty || !videos.isEmpty) && type != nil {
             throw .badRequest("invalid_prompt", "--prompt applies to texts only", param: "prompt")
         }
-        let service = try await ModelLoader.makeService(config, log: Log.info)
+        var imageData: [Data] = [], videoData: [Data] = []
+        for path in images { imageData.append(try readFile(path)) }
+        for path in videos { videoData.append(try readFile(path, param: "video")) }
+        // With the inputs known up front, only the functions they need are loaded and self-tested (--stdin streams
+        // its inputs, so it loads everything).
+        let need = fromStdin ? nil : try LoadNeed.of(texts: texts, inputType: type, truncate: truncate, images: imageData,
+                                                     videos: videoData, config: config)
+        let service = try await ModelLoader.load(config, need: need, log: Log.info).service
 
         if fromStdin {
             var batch: [(text: String, id: JSONValue?)] = []
@@ -202,13 +209,9 @@ struct EmbedCommand: Command {
 
         let result: EmbeddingResult
         if !images.isEmpty {
-            var data: [Data] = []
-            for path in images { data.append(try readFile(path)) }
-            result = try await service.embedImages(data)
+            result = try await service.embedImages(imageData)
         } else if !videos.isEmpty {
-            var data: [Data] = []
-            for path in videos { data.append(try readFile(path, param: "video")) }
-            result = try await service.embedVideos(data)
+            result = try await service.embedVideos(videoData)
         } else {
             result = try await service.embedTexts(texts, inputType: type, truncate: truncate)
         }
@@ -258,10 +261,30 @@ struct SimilarityCommand: Command {
         guard texts.isEmpty else { throw .badRequest("too_many_inputs", "similarity compares exactly two inputs") }
         if let dimensions = arguments.value("dimensions") { tool["dimensions"] = .string(dimensions) }
         if arguments.has("no-truncate") { tool["truncate"] = false }
-        let service = try await ModelLoader.makeService(config, log: Log.info)
+        let service = try await ModelLoader.load(config, need: try Self.need(tool, config: config), log: Log.info).service
         let result = try await Tools.call("similarity", arguments: tool, context: ToolContext(service: service, allowPaths: true))
         Output.data(result, format: format)
         return .success
+    }
+
+    /// What the two operands need (nil, so everything loads, when a file cannot be read: the tool reports that).
+    static func need(_ tool: JSONObject, config: Config) throws(ServiceError) -> LoadNeed? {
+        var need = LoadNeed()
+        for side in ["a", "b"] {
+            let path = (tool["\(side)_path"] ?? tool["\(side)_video_path"])?.stringValue
+            let data = path.flatMap { try? Data(contentsOf: URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)) }
+            if path != nil && data == nil { return nil }
+            let text = tool[side]?.stringValue
+            guard let one = try LoadNeed.of(
+                texts: text.map { [$0] } ?? [], inputType: tool["\(side)_input_type"]?.stringValue.flatMap(InputType.init(rawValue:)),
+                truncate: tool["truncate"]?.boolValue ?? true, images: tool["\(side)_path"] == nil ? [] : [data!],
+                videos: tool["\(side)_video_path"] == nil ? [] : [data!], config: config)
+            else { return nil }
+            need.textTokens = [need.textTokens, one.textTokens].compactMap { $0 }.max()
+            need.images += one.images
+            need.video = need.video || one.video
+        }
+        return need
     }
 }
 

@@ -31,6 +31,28 @@ struct PPLXPackageContractTests {
         #expect(PPLXPackageContract.requiredAssets.count == Self.assets.count)
     }
 
+    /// One-off loads pick the first route that holds the longest text; the layer functions belong to every
+    /// decomposed route, as the loader self-tests them.
+    @Test func textRoutesGroupWhatEachLengthLoads() throws {
+        let contract = try PPLXPackageContract.parse(.object(Self.root), files: Self.files)
+        let shared = (0..<28).flatMap { ["pre\($0)", "post\($0)"] }
+        let routes = contract.textRoutes(for: 32768)
+        #expect(routes.map(\.length) == [64, 512, 1024, 2048, 4096, 8192, 16384, 32768])
+        #expect(routes[0].functions == ["embed_64"])
+        #expect(routes[5].functions == (0..<4).map { "fused_8192_part\($0)" })
+        #expect(Set(routes[6].functions) == Set(shared + ["attn_S16384_Q2048"]))
+        #expect(Set(routes[7].functions) == Set(shared + ["attn_S32768_Q2048"]))
+        #expect(contract.textRoutes(for: 600).map(\.length) == [64, 512, 1024])
+        let config = try Config(flags: ["model": "pplx-embed-v1-0.6b"], environment: [:])
+        var root = Self.root
+        root["files"] = .array(Self.files.map { ["path": .string($0.path), "size": .int($0.size), "sha256": .string($0.sha256)] })
+        let manifest = try Manifest.parse(JSONValue.object(root).jsonData())
+        let plan = try #require(LoadPlan.make(for: LoadNeed(textTokens: 700), model: .pplx, manifest: manifest,
+                                              maxTokens: config.maxTokens))
+        #expect(plan.text == [["embed_1024"], ["fused_2048"]])
+        #expect(LoadPlan.make(for: LoadNeed(images: [100]), model: .pplx, manifest: manifest, maxTokens: 2048) == nil)
+    }
+
     @Test func canonicalPlanIgnoresManifestOrder() throws {
         let baseline = try PPLXPackageContract.parse(.object(Self.root), files: Self.files)
         var root = Self.root

@@ -352,8 +352,11 @@ extension ModelLoader {
                                      manifestSHA256: manifest.sha256, maxTokens: effectiveMaxTokens,
                                      functions: functions, warmedAt: now,
                                      seconds: (now.timeIntervalSince(started) * 10).rounded() / 10, selfTest: report)
-                do { try warm.recordCapability(requestedMaxTokens: config.maxTokens, in: directory) }
-                catch { log("could not record warm state: \(error)") }
+                // A one-off load of selected functions (loadOnly) leaves the recorded warm state alone.
+                if config.loadOnly == nil {
+                    do { try warm.recordCapability(requestedMaxTokens: config.maxTokens, in: directory) }
+                    catch { log("could not record warm state: \(error)") }
+                }
                 if let report { log("\(model.rawValue) self-test: \(report.summary)") }
             }
         }
@@ -369,7 +372,7 @@ extension ModelLoader {
             throw ServiceError(.unavailable, "model_load_failed", "\(error)", hint: "run anerun models verify --model \(model.rawValue)")
         }
 
-        let required = contract.requiredFunctions(for: config.maxTokens)
+        let required = contract.requiredFunctions(for: config.maxTokens).filter { config.loadOnly?.contains($0.function) ?? true }
         let (loaded, failures) = await PPLXCoreMLRunner.load(required, from: directory, unavailablePackages: unavailablePackages)
         let testStart = Date()
         var serving: Set<String> = []
@@ -460,7 +463,8 @@ extension ModelLoader {
         }
         let visionServed = vision?.functionNames ?? []
         functions = required.map(\.function).filter(serving.contains) + visionServed
-        guard !packedLengths.isEmpty || !windowSizes.isEmpty else {
+        // A one-off image or video request selects no text function at all.
+        guard !packedLengths.isEmpty || !windowSizes.isEmpty || (config.loadOnly != nil && required.isEmpty) else {
             throw ServiceError(.unavailable, suite == nil ? "model_load_failed" : "selftest_failed",
                                "no usable text route for \(model.rawValue)",
                                hint: "run anerun doctor --model \(model.rawValue) and inspect the load log")
@@ -472,10 +476,10 @@ extension ModelLoader {
                                              + visionLoaded.filter { !visionServed.contains($0) },
                                          skipped: config.skipSelfTest)
         effectiveMaxTokens = runtime.info.maxTokens
-        if runtime.info.maxTokens < config.maxTokens {
+        if config.loadOnly == nil, runtime.info.maxTokens < config.maxTokens {
             log("\(model.rawValue) max context reduced to \(runtime.info.maxTokens) after validating the loaded functions")
         }
-        if contract.hasVision {
+        if config.loadOnly == nil, contract.hasVision {
             log("\(model.rawValue) images: " + (runtime.info.maxImageTokens > 0 ? "up to \(runtime.info.maxImageTokens * 4) patches" : "off")
                 + ", videos: " + (runtime.info.maxVideoFrames > 0 ? "\(runtime.info.maxVideoFrames) frames" : "off"))
         }
@@ -496,8 +500,8 @@ extension ModelLoader {
                                 log: @Sendable (String) -> Void) async
         -> (encoder: CoreMLClipstralVisionEncoder?, loaded: [String], results: [SelfTestResult])
     {
-        guard contract.hasVision else { return (nil, [], []) }
-        let all = ClipstralVisionContract.functions.keys.sorted()
+        let all = ClipstralVisionContract.functions.keys.sorted().filter { config.loadOnly?.contains($0) ?? true }
+        guard contract.hasVision, !all.isEmpty else { return (nil, [], []) }
         func failed(_ reason: String) -> (CoreMLClipstralVisionEncoder?, [String], [SelfTestResult]) {
             log("\(contract.model.rawValue) images and videos unavailable: \(reason)")
             return (nil, all, all.map { SelfTestResult(function: $0, kind: "clipstral_vision", passed: false, cosine: 0, error: reason) })
@@ -507,13 +511,14 @@ extension ModelLoader {
         let encoder: CoreMLClipstralVisionEncoder
         do {
             encoder = try await CoreMLClipstralVisionEncoder.load(
-                model: directory.appendingPathComponent(ClipstralVisionContract.package + ".mlpackage"))
+                model: directory.appendingPathComponent(ClipstralVisionContract.package + ".mlpackage"), functions: Set(all))
         } catch {
             return failed("\(error)")
         }
         guard !config.skipSelfTest else { return (encoder, encoder.functionNames, []) }
         do {
-            let results = try await ClipstralVisionSelfTest.run(encoder: encoder, directory: directory)
+            let results = try await ClipstralVisionSelfTest.run(encoder: encoder, directory: directory,
+                                                                functions: Set(encoder.functionNames))
             for result in results where !result.passed {
                 log("\(contract.model.rawValue) vision self-test failed, not serving \(result.function): cos \(result.cosine)"
                     + (result.error.map { ", \($0)" } ?? ""))
