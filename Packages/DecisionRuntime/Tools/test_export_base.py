@@ -37,16 +37,17 @@ class BaseExportTests(unittest.TestCase):
             patch("glide9_operators.export_operators", return_value={}),
             patch("elephant.operators.export_operators", return_value={}),
             patch("valen_operators.export", return_value={}),
+            patch("valen_operators.export_small_vision", return_value={}),
         ):
             source = Path(tmp)
-            (source / "config.json").write_text('{"vision_config": {}}')
+            (source / "config.json").write_text('{"vision_config": {"hidden_size": 1024}}')
             (source / "decision_config.json").write_text("{}")
             for profile in PROFILES:
                 with self.subTest(profile=profile):
                     export(profile, source, source / profile, [256])
                     load.assert_called_with(source, scaled_recurrence=True,
                                             valen_recurrence=profile == "valen-4b",
-                                            subnormal_guard=profile in ("glide-0.8b", "glide-2b", "glide-9b"),
+                                            subnormal_guard=profile in ("valen-2b", "glide-0.8b", "glide-2b", "glide-9b"),
                                             guard_down_scale=4.0 if profile == "glide-9b" else 8.0)
 
     def test_glide_midloop_includes_linear_tail(self):

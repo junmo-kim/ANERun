@@ -162,7 +162,7 @@ private struct PlaygroundRouter: HTTPConnectionRouting {
         modelName = config.modelName
         modelID = model.rawValue
         decision = model.isDecision
-        images = model.supportsImages || (decision && ["valen-4b", "elephant-1"].contains(model.rawValue))
+        images = model.supportsImages || (decision && ["valen-2b", "valen-4b", "elephant-1"].contains(model.rawValue))
         var hosts: Set<String> = ["127.0.0.1:\(config.port)", "localhost:\(config.port)"]
         if config.port == 80 { hosts.formUnion(["127.0.0.1", "localhost"]) }
         self.hosts = hosts

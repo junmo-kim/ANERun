@@ -1,9 +1,11 @@
 DecisionRuntime uses locally prepared models. No model weights are distributed here.
 
-Valen-Team/Valen-Decision-1.5-4B (revision 9b0cacc976d7fb72f252ee1adb1564f5f15e462c)
-uses the Apache License, Version 2.0. The Swift request compiler, role pooling, Mixer,
-and response formulas implement the contract of the upstream checkpoint. The exported
-Qwen3.5 backbone and vision tower run in FP16; the Mixer runs in FP32.
+Valen-Team/Valen-Decision-1.5-2B (revision 1b890606578ba0f40bb70ed46891ab65f778e76d)
+and Valen-Team/Valen-Decision-1.5-4B (revision 9b0cacc976d7fb72f252ee1adb1564f5f15e462c)
+use the Apache License, Version 2.0. The Swift request compiler, role pooling, Mixer,
+and response formulas implement the contract of the upstream checkpoints. The exported
+Qwen3.5 backbone, vision tower, and operators run in FP16 on the Neural Engine.
+https://huggingface.co/Valen-Team/Valen-Decision-1.5-2B
 https://huggingface.co/Valen-Team/Valen-Decision-1.5-4B
 
 Built with Fastino GLiDE when the optional GLiDE models are selected.

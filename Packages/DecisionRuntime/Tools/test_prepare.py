@@ -34,32 +34,33 @@ class CompilationTests(unittest.TestCase):
             self.compile([ValueError("source hash")])
 
     def test_valen_optional_vision_asset_is_compiled_and_relocated(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            manifest = dict(source=dict(repo="Valen-Team/Valen-Decision-1.5-4B"), assets=[],
-                            embedding_lookup=dict(assets=[]), rotary_tables=dict(text="text", vision="vision"),
-                            vision_fractions="fractions")
-            for key in ("role_pool", "role_mixer", "decision_head", "result_stats", "vision_position", "feature_scale", "vision_256"):
-                asset = root / (key + ".aimodel")
-                asset.mkdir()
-                (asset / "main.hash").write_bytes(bytes(32))
-                manifest[key] = dict(asset=asset.name, functions=["p256" if key == "vision_256" else key],
-                                     source_hash="00" * 32)
-            for name, size in (("text", 4096*32*4), ("vision", 4096*16*4), ("fractions", 511*512)):
-                (root / name).write_bytes(bytes(size))
-            for tier in (True, False):
-                if not tier:
-                    del manifest["vision_256"]
-                out = root / str(tier)
-                out.mkdir()
-                (root / "model.json").write_text(json.dumps(manifest))
-                with patch("prepare.compile_stage") as compile_graph, patch("prepare.tokenize_tables"):
-                    build(root, out, "h16g")
-                result = json.loads((out / "model.json").read_text())
-                compiled = [c.args for c in compile_graph.call_args_list if c.args[0].stem == "vision_256"]
-                self.assertEqual(len(compiled), int(tier))
-                self.assertEqual("vision_256" in result, tier)
-                if tier:
-                    self.assertEqual(result["vision_256"]["asset"], compiled[0][1].name)
-                    self.assertEqual(compiled[0][1].name, "vision_256.h16g.aimodelc")
-                    self.assertEqual(compiled[0][-1], ["p256"])
+        for repo in ("Valen-Team/Valen-Decision-1.5-4B", "Valen-Team/Valen-Decision-1.5-2B"):
+            with self.subTest(repo=repo), TemporaryDirectory() as directory:
+                root = Path(directory)
+                manifest = dict(source=dict(repo=repo), assets=[],
+                                embedding_lookup=dict(assets=[]), rotary_tables=dict(text="text", vision="vision"),
+                                vision_fractions="fractions")
+                for key in ("role_pool", "role_mixer", "decision_head", "result_stats", "vision_position", "feature_scale", "vision_256"):
+                    asset = root / (key + ".aimodel")
+                    asset.mkdir()
+                    (asset / "main.hash").write_bytes(bytes(32))
+                    manifest[key] = dict(asset=asset.name, functions=["p256" if key == "vision_256" else key],
+                                         source_hash="00" * 32)
+                for name, size in (("text", 4096*32*4), ("vision", 4096*16*4), ("fractions", 511*512)):
+                    (root / name).write_bytes(bytes(size))
+                for tier in (True, False):
+                    if not tier:
+                        del manifest["vision_256"]
+                    out = root / str(tier)
+                    out.mkdir()
+                    (root / "model.json").write_text(json.dumps(manifest))
+                    with patch("prepare.compile_stage") as compile_graph, patch("prepare.tokenize_tables"):
+                        build(root, out, "h16g")
+                    result = json.loads((out / "model.json").read_text())
+                    compiled = [c.args for c in compile_graph.call_args_list if c.args[0].stem == "vision_256"]
+                    self.assertEqual(len(compiled), int(tier))
+                    self.assertEqual("vision_256" in result, tier)
+                    if tier:
+                        self.assertEqual(result["vision_256"]["asset"], compiled[0][1].name)
+                        self.assertEqual(compiled[0][1].name, "vision_256.h16g.aimodelc")
+                        self.assertEqual(compiled[0][-1], ["p256"])

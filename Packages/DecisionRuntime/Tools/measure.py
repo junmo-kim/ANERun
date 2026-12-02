@@ -25,7 +25,7 @@ def main():
     p.add_argument("executable", type=Path)
     p.add_argument("bundle", type=Path)
     p.add_argument("fixtures", type=Path)
-    p.add_argument("model", choices=["valen-4b", "glide-0.8b", "glide-2b", "glide-9b"])
+    p.add_argument("model", choices=["valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b"])
     p.add_argument("out", type=Path)
     p.add_argument("--all-goldens", action="store_true", help="time every reference case instead of the length sweep")
     args = p.parse_args()
@@ -40,7 +40,7 @@ def main():
         if fixture["id"] == "image-red-circle":
             body["image"] = base64.b64encode((args.fixtures/"red-circle.png").read_bytes()).decode()
         cases.append((fixture["id"],body))
-    for repeats in ([] if args.all_goldens else [102] if args.model == "valen-4b" else [25,51]):
+    for repeats in ([] if args.all_goldens else [102] if args.model.startswith("valen-") else [25,51]):
         cases.append((str(repeats), dict(op="decide", state="This is a neutral archived shipping status note. "*repeats+
                     " The customer requests a refund.", questions=[dict(name="refund",kind="noul",
                     instructions="Does the customer request a refund?",candidates=[])])))

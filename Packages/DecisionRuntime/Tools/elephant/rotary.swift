@@ -1,6 +1,6 @@
 import Foundation
 let dir=URL(fileURLWithPath:CommandLine.arguments[1])
-let valen = CommandLine.arguments.dropFirst(2).first == "valen-4b"
+let valen = CommandLine.arguments.dropFirst(2).first?.hasPrefix("valen-") == true
 let limit = valen ? 4096 : 2048
 for (key,width) in [("text",32),("vision",valen ? 16 : 18)] {
   var values=[UInt16]()

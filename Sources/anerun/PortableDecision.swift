@@ -227,7 +227,7 @@ enum PortableDecision {
     static func verifyForActivation(_ directory: URL, cache: URL, executable: URL?) async throws {
         try auditPrepared(directory, cache: cache)
         #if canImport(CoreAI)
-        if #available(macOS 27.0, *), try ModelID.identify(in: directory) == .decision(.valen4B) {
+        if #available(macOS 27.0, *), case let .decision(profile) = try ModelID.identify(in: directory), profile.isValen {
             try await PortableRecovery.child(["_portable-check-valen", directory.path], executable: executable)
         }
         #endif

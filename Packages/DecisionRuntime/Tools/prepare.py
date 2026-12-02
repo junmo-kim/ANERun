@@ -125,7 +125,7 @@ def build(source, out, arch, max_attempts=DEFAULT_COMPILE_ATTEMPTS):
         raise ValueError("Compiled bundle is for a different chip")
     glide9 = manifest["source"]["repo"] == "fastino/GLiDE-9B"
     elephant = manifest["source"]["repo"] == "baselabs/elephant-1"
-    valen = manifest["source"]["repo"] == "Valen-Team/Valen-Decision-1.5-4B"
+    valen = manifest["source"]["repo"] in ("Valen-Team/Valen-Decision-1.5-2B", "Valen-Team/Valen-Decision-1.5-4B")
     extras = glide9_assets(manifest) if glide9 else []
     if valen:
         extras = [*manifest["embedding_lookup"]["assets"], *(manifest[k] for k in

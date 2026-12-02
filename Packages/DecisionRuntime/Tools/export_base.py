@@ -16,6 +16,7 @@ from decision_graph import CHUNK, execution_schedule, load_weights, stage_ranges
 
 
 PROFILES = {
+    "valen-2b": ("Valen-Team/Valen-Decision-1.5-2B", "1b890606578ba0f40bb70ed46891ab65f778e76d", "Apache-2.0"),
     "valen-4b": ("Valen-Team/Valen-Decision-1.5-4B", "9b0cacc976d7fb72f252ee1adb1564f5f15e462c", "Apache-2.0"),
     "glide-0.8b": ("fastino/GLiDE-0.8B", "34f575d63c5c8fdc608e59cd8bcc649064904835", "Fastino Community License"),
     "glide-2b": ("fastino/GLiDE-2B", "00f122c120cdeed82284106cb77d9bab5a50ad16", "Fastino Community License"),
@@ -24,7 +25,11 @@ PROFILES = {
 }
 
 # Profiles exported with power-of-two operand scaling and the Schur block solve.
-GUARDED = ("glide-0.8b", "glide-2b", "glide-9b")
+GUARDED = ("valen-2b", "glide-0.8b", "glide-2b", "glide-9b")
+
+
+def is_valen(profile):
+    return profile.startswith("valen-")
 
 
 def elephant_slots(vocab):
@@ -43,11 +48,12 @@ def elephant_slots(vocab):
 
 def runtime_weights(profile, source, reader, dest):
     dest.mkdir()
-    prefix = "backbone." if profile == "valen-4b" else "model."
+    valen = is_valen(profile)
+    prefix = "backbone." if valen else "model."
     names = [prefix + "language_model.embed_tokens.weight"]
-    if profile in ("valen-4b", "elephant-1"):
+    if valen or profile == "elephant-1":
         names.append(prefix + "visual.pos_embed.weight")
-    if profile == "valen-4b":
+    if valen:
         names.extend(sorted(k for k in reader.files if k.startswith("head.")))
     tensors = {} if profile == "glide-9b" else {k: reader.get_tensor(k) for k in names}
     if profile == "elephant-1":
@@ -77,7 +83,7 @@ def copy_notices(profile, source, dest):
     # A data-only Hub snapshot may omit the accompanying license materials.
     # These local copies match the originals shipped with the pinned models.
     licenses = Path(__file__).resolve().parents[1] / "Licenses"
-    if profile == "valen-4b" and not (dest / "LICENSE").exists():
+    if is_valen(profile) and not (dest / "LICENSE").exists():
         shutil.copyfile(licenses / "Apache-2.0.txt", dest / "LICENSE")
     if profile.startswith("glide-"):
         model = repo.split("/")[1]
@@ -99,6 +105,7 @@ def copy_notices(profile, source, dest):
 @torch.inference_mode()
 def export(profile, checkpoint, output, tiers):
     repo, revision, license_name = PROFILES[profile]
+    valen = is_valen(profile)
     if not tiers or tiers != sorted(set(tiers)) or any(n <= 0 or n % CHUNK or n > 16384 for n in tiers):
         raise ValueError("tiers must be increasing multiples of the chunk width up to 16384")
     if profile == "elephant-1" and tiers[-1] > 1024:
@@ -107,11 +114,11 @@ def export(profile, checkpoint, output, tiers):
         raise FileExistsError(output)
     verify_text_checkpoint(checkpoint, repo, revision)
     guarded = profile in GUARDED
-    # Valen layer zero uses larger internal delta units. Packed state and
+    # Valen-4B layer zero uses larger internal delta units. Packed state and
     # residual I/O retain the existing scale, as do all later recurrence layers.
     backbone = load_weights(
         checkpoint,
-        scaled_recurrence=profile in ("valen-4b", "glide-0.8b", "glide-2b", "glide-9b", "elephant-1"),
+        scaled_recurrence=profile in PROFILES,
         valen_recurrence=profile == "valen-4b",
         subnormal_guard=guarded,
         # GLiDE-9B's late MLP outputs reach ~110; x256 would leave 2.3x FP16 headroom.
@@ -123,7 +130,7 @@ def export(profile, checkpoint, output, tiers):
     if profile.startswith("glide-"):
         loop = json.loads((checkpoint / "decision_config.json").read_text()).get("midloop")
     execution = execution_schedule(ranges, loop)
-    visual = profile in ("valen-4b", "elephant-1")
+    visual = valen or profile == "elephant-1"
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "bundle"
@@ -144,20 +151,29 @@ def export(profile, checkpoint, output, tiers):
                       stage_kinds=["attention" if cfg.layer_types[end] == "full_attention" else "linear"
                                    for _, end in ranges])
         if visual:
-            prefix = "backbone." if profile == "valen-4b" else "model."
+            prefix = "backbone." if valen else "model."
             vision_cfg = json.loads((checkpoint / "config.json").read_text())["vision_config"]
-            bundle.update(export_vision(backbone.reader, prefix, vision_cfg, stage, repo, license_name))
+            bundle.update(export_vision(backbone.reader, prefix, vision_cfg, stage, repo, license_name,
+                                        bind_weights="vision8" if guarded else False))
         if profile == "glide-9b":
             from glide9_operators import export_operators
             bundle.update(export_operators(checkpoint, backbone.reader, stage, tiers[-1]))
         runtime_weights(profile, checkpoint, backbone.reader, stage / "checkpoint")
-        if profile in ("elephant-1", "valen-4b"):
-            if profile == "valen-4b":
-                from valen_operators import export as export_operators
+        if profile == "elephant-1" or valen:
+            weights = stage / "checkpoint" / "model.safetensors"
+            if valen:
+                from valen_operators import export as export_valen_operators, export_small_vision
+                if profile == "valen-4b":
+                    bundle.update(export_valen_operators(weights, stage))
+                else:
+                    vision_channels = json.loads((checkpoint / "config.json").read_text())["vision_config"]["hidden_size"]
+                    bundle.update(export_valen_operators(
+                        weights, stage, repo=repo, hidden=cfg.hidden, profile=profile,
+                        bind_weights="content", vision_channels=vision_channels))
+                    bundle["vision_256"] = export_small_vision(checkpoint, stage, repo=repo, revision=revision)
             else:
                 from elephant.operators import export_operators
-            weights = stage / "checkpoint" / "model.safetensors"
-            bundle.update(export_operators(weights, stage))
+                bundle.update(export_operators(weights, stage))
             weights.unlink()  # Export-time tensors are fully represented in the device graphs.
         (stage / "model.json").write_text(json.dumps(bundle, indent=2) + "\n")
         stage.rename(output)

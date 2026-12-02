@@ -233,7 +233,7 @@ struct Manifest: Decodable {
   var jeffan: Bool { DecisionProfile(repository: source.repo) == .jeffan9B }
   var causal: Bool { kDecision || knowLine }
   var elephant: Bool { DecisionProfile(repository: source.repo) == .elephant1 }
-  var valen: Bool { DecisionProfile(repository: source.repo) == .valen4B }
+  var valen: Bool { DecisionProfile(repository: source.repo)?.isValen == true }
   #if canImport(CoreAI)
   @available(macOS 27.0, *)
   static func validated(at directory: URL) throws -> Manifest {
@@ -248,22 +248,27 @@ struct Manifest: Decodable {
       throw DecisionError("Unexpected Valen role operators")
     }
     if valen {
+      let profile = DecisionProfile(repository: source.repo)
+      let modelName = profile?.rawValue ?? "valen-4b"
       if embeddingLookup == nil && rolePool == nil && roleMixer == nil {
         let chip = AIModel.deviceArchitectureName
-        let migration = chip == "h16g"
-          ? "Reinstall with anerun models install --model valen-4b."
-          : "Build a device-operator bundle for \(chip) and install it with anerun models install --model valen-4b --from DIR."
+        let migration = chip == "h16g" && profile == .valen4B
+          ? "Reinstall with anerun models install --model \(modelName)."
+          : "Build a device-operator bundle for \(chip) and install it with anerun models install --model \(modelName) --from DIR."
         throw DecisionError("Legacy Valen bundle requires migration. " + migration)
       }
+      let expectedHidden = profile == .valen2B ? 2048 : 2560
+      let expectedGroups = profile == .valen2B ? 6 : 8
+      let expectedStages = expectedGroups * 4
       let expected = [(rolePool, "valenPool"), (roleMixer, "valenMixer"), (decisionHead, "readout"),
                       (resultStats, "stats"), (visionPosition, "visionpos"), (featureScale, "featurescale")]
-      guard hidden == 2560, context == 4096, width == 128, visionFunctions?.map(Self.logicalFunction) == ["p1024"],
+      guard hidden == expectedHidden, context == 4096, width == 128, visionFunctions?.map(Self.logicalFunction) == ["p1024"],
         smallVision.map({ $0.functions.map(Self.logicalFunction) == ["p256"] }) ?? true,
         visionAsset != nil, visionFractions == "vision-fractions.fp16",
         rotaryTables == ["text": "text-rotary.fp16", "vision": "vision-rotary.fp16"],
         rounding == nil, residualBlend == nil, embeddingUnscale == nil,
-        stageKinds == Array(repeating: ["linear", "linear", "linear", "attention"], count: 8).flatMap({ $0 }),
-        execution.map(\.stages) == Array(0..<32).map({ [$0] }), execution.allSatisfy({ $0.passes == 1 }),
+        stageKinds == Array(repeating: ["linear", "linear", "linear", "attention"], count: expectedGroups).flatMap({ $0 }),
+        execution.map(\.stages) == Array(0..<expectedStages).map({ [$0] }), execution.allSatisfy({ $0.passes == 1 }),
         expected.allSatisfy({ $0.0?.functions.map(Self.logicalFunction) == [$0.1] }),
         let lookup = embeddingLookup, lookup.bankSize == 4096, lookup.laneWidth == 16,
         lookup.vocabSize == 248320, lookup.assets.count == 61,

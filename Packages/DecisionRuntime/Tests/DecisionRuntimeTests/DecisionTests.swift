@@ -37,7 +37,7 @@ final class DecisionTests: XCTestCase {
     XCTAssertEqual(fixtures.count, 19)
     for c in fixtures {
       let compiler = PromptBuilder(
-        tokenizer: tokenizer, valen: c.model == "valen-4b", codes: ["A", "B", "C"], context: 4096)
+        tokenizer: tokenizer, valen: c.model.hasPrefix("valen-"), codes: ["A", "B", "C"], context: 4096)
       let prepared = try compiler.build(c.request, visualTokens: c.id == "image-red-circle" ? 64 : 0)
       XCTAssertFalse(prepared.truncated, c.id)
       let prompt = try XCTUnwrap(prepared.prompts.first)

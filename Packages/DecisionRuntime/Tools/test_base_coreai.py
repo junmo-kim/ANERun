@@ -44,6 +44,11 @@ class BindTest(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertTrue(first.startswith("scan0_") and len(first) == len("scan0_") + 16)
 
+    def test_vision8_binding_uses_eight_hex_digits(self):
+        first, second = self.names("vision8")
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.startswith("scan0_") and len(first) == len("scan0_") + 8)
+
 
 if __name__ == "__main__":
     unittest.main()

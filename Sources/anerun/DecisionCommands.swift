@@ -54,7 +54,7 @@ enum DecisionCommands {
                 try await prepare(config.modelDirectory)
                 Output.data(["model_dir": .string(config.modelDirectory.path), "prepared": true], format: format)
             case "serve":
-                if model == .decision(.valen4B) {
+                if case let .decision(profile) = model, profile.isValen {
                     do { try DecisionEngine.validateManifest(at: config.modelDirectory) }
                     catch { throw ServiceError(.invalidInput, "invalid_bundle", "Valen manifest: \(error)") }
                 }
