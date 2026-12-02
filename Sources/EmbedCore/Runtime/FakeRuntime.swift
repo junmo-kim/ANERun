@@ -8,8 +8,10 @@ public enum FakeRuntime {
         switch modelID {
         case .decision: preconditionFailure("Expected an embedding model")
         case .embeddingGemma2: return make(maxTokens: maxTokens)
-        case .pplx, .qwen3Embedding, .mistralMultimodalEmbed:
+        case .pplx, .qwen3Embedding:
             return FakePPLXRuntime(maxTokens: maxTokens, range: modelID.tokenRange)
+        case .mistralMultimodalEmbed:
+            return FakePPLXRuntime(maxTokens: maxTokens, range: modelID.tokenRange, vision: FakeClipstralVisionEncoder())
         }
     }
 
@@ -32,10 +34,14 @@ public enum FakeRuntime {
 
 private struct FakePPLXRuntime: EmbeddingRuntime {
     let info: RuntimeInfo
+    let pooledVision: (any PooledVisionEncoder)?
 
-    init(maxTokens: Int, range: ClosedRange<Int>) {
+    init(maxTokens: Int, range: ClosedRange<Int>, vision: (any PooledVisionEncoder)? = nil) {
         let limit = min(max(maxTokens, range.lowerBound), range.upperBound)
-        info = RuntimeInfo(maxTokens: limit, maxImageTokens: 0, bucketLengths: [], backend: "fake")
+        pooledVision = vision
+        info = RuntimeInfo(maxTokens: limit, maxImageTokens: (vision?.maxImagePatches ?? 0) / 4,
+                           maxVideoFrames: vision?.supportsVideo == true ? ClipstralVision.frames : 0,
+                           bucketLengths: [], backend: "fake")
     }
 
     func embed(tokenized texts: [[Int32]]) async throws -> [[Float]] {

@@ -48,7 +48,8 @@ public enum Doctor {
             return result(["model": .object(model), "compile_cache": "unchecked (CoreAI)", "ready": false,
                            "problems": .array(problems)])
         }
-        let isTextOnly = config.modelID?.supportsImages == false
+        // Every embedding model except EmbeddingGemma 2 has a contract manifest (mistral-multimodal-embed's vision too).
+        let isTextOnly = config.modelID.map { $0 != .embeddingGemma2 } ?? false
         // Models whose text functions are separate packages listed by the manifest contract.
         let usesContractPackages = config.modelID == .qwen3Embedding || config.modelID == .mistralMultimodalEmbed
         let textTable = config.modelID == .mistralMultimodalEmbed ? MistralContract.tokenTable
@@ -66,10 +67,13 @@ public enum Doctor {
                 let manifest = try Manifest.load(from: directory)
                 manifestForPackage = manifest
                 if usesContractPackages, let contract = manifest.pplxContract {
-                    let packages = contract.requiredPackages(for: config.maxTokens)
+                    let packages = contract.requiredPackages(for: config.maxTokens).filter { $0 != ClipstralVisionContract.package }
                     files.insert(("text_model", !packages.isEmpty && packages.allSatisfy {
                         ModelLayout.model($0, in: directory) != nil
                     }), at: 0)
+                    if contract.hasVision {
+                        files.append(("vision_model", ModelLayout.model(ClipstralVisionContract.package, in: directory) != nil))
+                    }
                 }
                 let (issues, compiled) = verify
                     ? manifest.verifyAll(in: directory, hash: true)
@@ -160,7 +164,8 @@ public enum Doctor {
         let report = isTextOnly ? warm?.selfTest : SelfTestReport.load(from: directory)
         if var report {
             if isTextOnly && !verify {
-                let required = Set(requiredFunctions)
+                let vision = manifestForPackage?.pplxContract?.hasVision == true ? Array(ClipstralVisionContract.functions.keys) : []
+                let required = Set(requiredFunctions + vision)
                 report.results = report.results.filter { required.contains($0.function) }
             }
             var object: JSONObject = ["summary": .string(report.summary), "os_build": .string(report.osBuild),

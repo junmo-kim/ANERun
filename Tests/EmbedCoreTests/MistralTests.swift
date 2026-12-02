@@ -43,6 +43,62 @@ struct MistralTests {
         #expect(PPLXPackageContract.hashedAssets(for: .mistralMultimodalEmbed).contains("projection.f32"))
     }
 
+    @Test func visionSectionAddsTheClipstralVisionPackage() throws {
+        var root = Self.root
+        root["vision"] = Self.vision()
+        let files = Self.files + Self.visionFiles
+        let contract = try PPLXPackageContract.parse(.object(root), files: files)
+        #expect(contract.hasVision)
+        #expect(contract.requiredPackages(for: 2048) == ["MistralText", "ClipstralVision"])
+        #expect(contract.requiredFunctions(for: 2048).allSatisfy { $0.package == "MistralText" })
+        #expect(Set(ClipstralVisionContract.selfTestFiles).isSubset(of: contract.requiredAssets))
+        #expect(Set(ClipstralVisionContract.selfTestFiles).isSubset(of: contract.hashedAssets))
+        #expect(try !PPLXPackageContract.parse(.object(Self.root), files: Self.files).hasVision)
+
+        // The package and its self-test must be listed; the functions must be the ones the runtime calls.
+        for missing in ["vision-selftest.bin", "ClipstralVision.mlpackage/Manifest.json",
+                        "ClipstralVision.mlpackage/Data/com.apple.CoreML/model.mlmodel"] {
+            #expect(throws: ServiceError.self) {
+                try PPLXPackageContract.parse(.object(root), files: files.filter { $0.path != missing })
+            }
+        }
+        #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(Self.root), files: files) }
+        for spoiled in [Self.vision(frames: 8), Self.vision(patches: 512), Self.vision(package: "Other"),
+                        Self.vision(revision: String(repeating: "a", count: 40))] {
+            root["vision"] = spoiled
+            #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(root), files: files) }
+        }
+        // A file of the vision package is attributed to it, so a damaged one drops only images and videos.
+        #expect(Manifest.Problem(path: "vision-selftest.json", issue: "missing").sourcePackage == "ClipstralVision")
+        #expect(Manifest.Problem(path: "ClipstralVision.mlpackage/Manifest.json", issue: "missing").sourcePackage == "ClipstralVision")
+    }
+
+    /// The `vision` section clipstral_vision.py writes (functions as coremltools reports them).
+    private static func vision(frames: Int = 16, patches: Int = 1024, package: String = "ClipstralVision",
+                               revision: String = "4d0e936674cff0439f1727058fcf98fc15066090") -> JSONValue
+    {
+        func tensors(_ list: [(String, [Int], String)]) -> JSONValue {
+            .array(list.map { ["name": .string($0.0), "shape": .array($0.1.map { .int($0) }), "dtype": .string($0.2)] })
+        }
+        var functions = JSONObject()
+        for (name, signature) in ClipstralVisionContract.functions.sorted(by: { $0.key < $1.key }) {
+            var inputs = signature.inputs
+            if name == "image_1024" { inputs[0].1 = [1, patches, 588] }
+            functions[name] = ["inputs": tensors(inputs), "outputs": tensors(signature.outputs)]
+        }
+        return [
+            "package": .string(package), "converter": "tools/convert/clipstral_vision.py",
+            "source": ["id": "mistralai/Mistral-Multimodal-Embed-1B", "revision": .string(revision), "license": "Apache-2.0"],
+            "functions": .object(functions), "image_buckets": [1024, 768, 512, 256], "frames": .int(frames),
+            "frame_patches": 256, "frame_tokens": 64, "dimensions": 1024,
+        ]
+    }
+
+    private static let visionFiles = [
+        entry("ClipstralVision.mlpackage/Manifest.json"), entry("ClipstralVision.mlpackage/Data/com.apple.CoreML/model.mlmodel"),
+        entry("vision-selftest.json"), entry("vision-selftest.bin"),
+    ]
+
     @Test func rejectsWrongAssetSizesAndForeignFunctions() {
         let resized = Self.files.map { $0.path == "embeddings.bf16" ? Self.entry($0.path, size: 151_936 * 4096) : $0 }
         #expect(throws: ServiceError.self) { try PPLXPackageContract.parse(.object(Self.root), files: resized) }

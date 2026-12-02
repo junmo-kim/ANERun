@@ -361,8 +361,8 @@ public struct Manifest: Sendable, Equatable {
         let required: [String]
         var hashed = Self.hashedAtLoad
         if let pplxContract {
-            hashed += PPLXPackageContract.hashedAssets(for: pplxContract.model)
-            required = PPLXPackageContract.requiredAssets(for: pplxContract.model)
+            hashed += pplxContract.hashedAssets
+            required = pplxContract.requiredAssets
         } else {
             let selfTestFiles = [ModelLayout.selfTest, ModelLayout.selfTestData].filter {
                 FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)

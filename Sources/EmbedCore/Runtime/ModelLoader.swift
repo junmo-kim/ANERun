@@ -231,6 +231,8 @@ public enum ModelLoader {
 
 extension Manifest.Problem {
     var sourcePackage: String? {
+        // The vision self-test belongs to its package: without it the vision functions cannot be served.
+        if ClipstralVisionContract.selfTestFiles.contains(path) { return ClipstralVisionContract.package }
         guard let slash = path.firstIndex(of: "/") else { return nil }
         let directory = path[..<slash]
         guard directory.hasSuffix(".mlpackage") else { return nil }

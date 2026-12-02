@@ -51,6 +51,8 @@ public struct PPLXPackageContract: Sendable, Equatable {
     public let model: ModelID
     public let revision: String
     public let created: String
+    /// The manifest declares ClipstralVision.mlpackage (`vision`, mistral-multimodal-embed only).
+    public var hasVision = false
 
     public static let requiredAssets: [String] = [
         "tokenizer.json", "tokenizer_config.json", "embeddings.f32", "final_norm.f32",
@@ -69,9 +71,18 @@ public struct PPLXPackageContract: Sendable, Equatable {
         return ["tokenizer_config.json", MistralContract.finalNorm, MistralContract.inputNorms, MistralContract.projectionWeights]
     }
 
+    /// Small files every load hashes besides the tokenizer and self-test.
+    public var hashedAssets: [String] {
+        Self.hashedAssets(for: model) + (hasVision ? ClipstralVisionContract.selfTestFiles : [])
+    }
+
+    public var requiredAssets: [String] {
+        Self.requiredAssets(for: model) + (hasVision ? ClipstralVisionContract.selfTestFiles : [])
+    }
+
     public static func parse(_ root: JSONValue, files: [ManifestEntry]) throws(ServiceError) -> Self {
         let keys: Set<String> = ["contract_version", "model", "revision", "created", "packages", "functions",
-                                 "files", "source_model", "converter"]
+                                 "files", "source_model", "converter", "vision"]
         guard let envelope = root.objectValue, hasOnlyKeys(envelope, allowed: keys),
               envelope["contract_version"]?.intValue == 1,
               let model = envelope["model"]?.stringValue.flatMap(ModelID.init(rawValue:)),
@@ -117,8 +128,16 @@ public struct PPLXPackageContract: Sendable, Equatable {
             else { throw invalid("functions contains an invalid, unknown or duplicate function") }
             try checkFunction(function, expected: expected)
         }
-        try checkFiles(files, packages: packageNames, model: model)
-        return Self(model: model, revision: revision, created: created)
+        var contract = Self(model: model, revision: revision, created: created)
+        var packagesWithFiles = packageNames
+        if let vision = envelope["vision"] {
+            guard model == .mistralMultimodalEmbed else { throw invalid("only mistral-multimodal-embed has a vision section") }
+            try ClipstralVisionContract.check(vision, revision: revision)
+            contract.hasVision = true
+            packagesWithFiles.insert(ClipstralVisionContract.package)
+        }
+        try checkFiles(files, packages: packagesWithFiles, required: contract.requiredAssets, model: model)
+        return contract
     }
 
     private static func nonemptyText(_ value: JSONValue?) -> Bool {
@@ -136,8 +155,9 @@ public struct PPLXPackageContract: Sendable, Equatable {
         return functions
     }
 
+    /// The text packages for the cap, then the vision package when there is one (it serves at every cap).
     public func requiredPackages(for maxTokens: Int) -> [String] {
-        Self.packages(for: requiredFunctions(for: maxTokens))
+        Self.packages(for: requiredFunctions(for: maxTokens)) + (hasVision ? [ClipstralVisionContract.package] : [])
     }
 
     private static func checkFunction(_ function: JSONObject, expected: Function) throws(ServiceError) {
@@ -175,7 +195,9 @@ public struct PPLXPackageContract: Sendable, Equatable {
         }
     }
 
-    private static func checkFiles(_ files: [ManifestEntry], packages: Set<String>, model: ModelID) throws(ServiceError) {
+    private static func checkFiles(_ files: [ManifestEntry], packages: Set<String>, required: [String], model: ModelID)
+        throws(ServiceError)
+    {
         var sizes: [String: Int] = [:]
         var packagesWithPayload: Set<String> = []
         let directories = Set(packages.map { $0 + ".mlpackage" })
@@ -196,7 +218,7 @@ public struct PPLXPackageContract: Sendable, Equatable {
             }
         }
 
-        for asset in requiredAssets(for: model) where sizes[asset] == nil {
+        for asset in required where sizes[asset] == nil {
             throw invalid("missing required asset \(asset)")
         }
         let assetSizes = model == .mistralMultimodalEmbed ? MistralContract.assetSizes

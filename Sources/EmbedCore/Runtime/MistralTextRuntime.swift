@@ -1,8 +1,9 @@
 @preconcurrency import CoreML
 import Foundation
 
-/// mistral-multimodal-embed text: texts up to the largest served bucket are packed into whole-tower embed_S calls
+/// mistral-multimodal-embed: texts up to the largest served bucket are packed into whole-tower embed_S calls
 /// by the cost planner; longer texts run the tiled path, whose key windows bound the length only by the cap.
+/// Images and videos go to the package's own vision tower (`pooledVision`).
 final class MistralTextRuntime: EmbeddingRuntime {
     let info: RuntimeInfo
     private let runner: any PPLXPredicting
@@ -12,9 +13,10 @@ final class MistralTextRuntime: EmbeddingRuntime {
     /// Loaded window functions in key blocks; empty when the tiled path is not served.
     let windowSizes: [Int]
     private let longWorkspace = AsyncSemaphore(1)
+    let pooledVision: (any PooledVisionEncoder)?
 
     init(runner: any PPLXPredicting, assets: MistralAssets, packedLengths: [Int], windowSizes: [Int], maxTokens: Int,
-         functions: [String], notServed: [String], skipped: Bool)
+         vision: (any PooledVisionEncoder)? = nil, functions: [String], notServed: [String], skipped: Bool)
     {
         self.runner = runner
         self.assets = assets
@@ -23,15 +25,18 @@ final class MistralTextRuntime: EmbeddingRuntime {
         planner = lengths.isEmpty ? nil : PackingPlanner(lengths: lengths, costs: MistralContract.packedCosts)
         rotary = MistralRotary(rows: lengths.last ?? 0)
         let limit = windowSizes.isEmpty ? min(maxTokens, lengths.last ?? 0) : maxTokens
-        info = RuntimeInfo(maxTokens: limit, maxImageTokens: 0,
+        let vision = vision.flatMap { $0.maxImagePatches > 0 || $0.supportsVideo ? $0 : nil }
+        pooledVision = vision
+        info = RuntimeInfo(maxTokens: limit, maxImageTokens: (vision?.maxImagePatches ?? 0) / 4,
+                           maxVideoFrames: vision?.supportsVideo == true ? ClipstralVision.frames : 0,
                            bucketLengths: lengths + (windowSizes.isEmpty || limit <= (lengths.last ?? 0) ? [] : [limit]),
                            backend: "coreml-ane", functions: functions, notServed: notServed, selfTestSkipped: skipped)
     }
 
-    func warm() async throws {}
+    func warm() async throws { try await pooledVision?.warm() }
 
     func embed(images: [PreparedImage]) async throws -> [[Float]] {
-        throw RuntimeError.unsupported("mistral-multimodal-embed is served for text inputs")
+        throw RuntimeError.unsupported("mistral-multimodal-embed embeds images with its own vision tower")
     }
 
     /// Each text through its first </s>: the model pools there, and causal attention makes later tokens irrelevant.
@@ -416,11 +421,15 @@ extension ModelLoader {
             }
         }
 
+        let (vision, visionLoaded, visionResults) = await clipstralVision(config, contract: contract,
+                                                                          unavailablePackages: unavailablePackages, log: log)
+        results += visionResults
         report = suite.map { _ in
             SelfTestReport(osBuild: operatingSystemBuild, ranAt: Date(), seconds: Date().timeIntervalSince(testStart),
                            results: results)
         }
-        functions = required.map(\.function).filter(serving.contains)
+        let visionServed = vision?.functionNames ?? []
+        functions = required.map(\.function).filter(serving.contains) + visionServed
         guard !packedLengths.isEmpty || !windowSizes.isEmpty else {
             throw ServiceError(.unavailable, suite == nil ? "model_load_failed" : "selftest_failed",
                                "no usable text route for \(model.rawValue)",
@@ -428,12 +437,17 @@ extension ModelLoader {
         }
         let runtime = MistralTextRuntime(runner: loaded.keeping(serving), assets: assets, packedLengths: packedLengths,
                                          windowSizes: windowSizes,
-                                         maxTokens: config.maxTokens, functions: functions,
-                                         notServed: required.map(\.function).filter { !serving.contains($0) },
+                                         maxTokens: config.maxTokens, vision: vision, functions: functions,
+                                         notServed: required.map(\.function).filter { !serving.contains($0) }
+                                             + visionLoaded.filter { !visionServed.contains($0) },
                                          skipped: config.skipSelfTest)
         effectiveMaxTokens = runtime.info.maxTokens
         if runtime.info.maxTokens < config.maxTokens {
             log("\(model.rawValue) max context reduced to \(runtime.info.maxTokens) after validating the loaded functions")
+        }
+        if contract.hasVision {
+            log("\(model.rawValue) images: " + (runtime.info.maxImageTokens > 0 ? "up to \(runtime.info.maxImageTokens * 4) patches" : "off")
+                + ", videos: " + (runtime.info.maxVideoFrames > 0 ? "\(runtime.info.maxVideoFrames) frames" : "off"))
         }
         let service = EmbeddingService(tokenizer: tokenizer, runtime: runtime, limits: config.limits,
                                        modelName: config.modelName, modelID: model)
@@ -443,5 +457,41 @@ extension ModelLoader {
         loadReport.selfTest = report
         loadReport.seconds = Date().timeIntervalSince(started)
         return (service, loadReport)
+    }
+
+    /// ClipstralVision.mlpackage, when the manifest declares it: loaded and self-tested like the text functions, with
+    /// only the passing functions served. Returns the servable encoder (nil: no images or videos), the names of the
+    /// functions that were loaded and the self-test results. A vision failure never fails the text model.
+    static func clipstralVision(_ config: Config, contract: PPLXPackageContract, unavailablePackages: [String: String],
+                                log: @Sendable (String) -> Void) async
+        -> (encoder: CoreMLClipstralVisionEncoder?, loaded: [String], results: [SelfTestResult])
+    {
+        guard contract.hasVision else { return (nil, [], []) }
+        let all = ClipstralVisionContract.functions.keys.sorted()
+        func failed(_ reason: String) -> (CoreMLClipstralVisionEncoder?, [String], [SelfTestResult]) {
+            log("\(contract.model.rawValue) images and videos unavailable: \(reason)")
+            return (nil, all, all.map { SelfTestResult(function: $0, kind: "clipstral_vision", passed: false, cosine: 0, error: reason) })
+        }
+        if let problem = unavailablePackages[ClipstralVisionContract.package] { return failed(problem) }
+        let directory = config.modelDirectory
+        let encoder: CoreMLClipstralVisionEncoder
+        do {
+            encoder = try await CoreMLClipstralVisionEncoder.load(
+                model: directory.appendingPathComponent(ClipstralVisionContract.package + ".mlpackage"))
+        } catch {
+            return failed("\(error)")
+        }
+        guard !config.skipSelfTest else { return (encoder, encoder.functionNames, []) }
+        do {
+            let results = try await ClipstralVisionSelfTest.run(encoder: encoder, directory: directory)
+            for result in results where !result.passed {
+                log("\(contract.model.rawValue) vision self-test failed, not serving \(result.function): cos \(result.cosine)"
+                    + (result.error.map { ", \($0)" } ?? ""))
+            }
+            let servable = Set(results.filter(\.passed).map(\.function))
+            return (encoder.keeping(servable), encoder.functionNames, results)
+        } catch {
+            return failed("vision self-test: \(error)")
+        }
     }
 }

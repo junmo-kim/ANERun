@@ -7,6 +7,7 @@
 //        └─ PoolingFakeRunner    deterministic stand-in that honours the bias/pool contract
 //   LongTextRunner          2049...8192 tokens: LongTextEngine over CoreMLLongRunner, one winl call per text
 //   VisionEncoder           prepared image -> soft-token rows for the text functions
+//   PooledVisionEncoder     image or 16-frame video -> one vector (mistral-multimodal-embed's own vision tower)
 //   SelfTestSuite           golden inputs from the package; a function that fails is not served
 import Foundation
 
@@ -15,6 +16,8 @@ public struct RuntimeInfo: Sendable, Equatable {
     public var maxTokens: Int
     /// 0 when images are not supported.
     public var maxImageTokens: Int
+    /// Frames of one video input; 0 when videos are not supported.
+    public var maxVideoFrames: Int
     public var bucketLengths: [Int]
     public var backend: String
     /// Model functions in use (empty for runtimes without named functions).
@@ -27,11 +30,12 @@ public struct RuntimeInfo: Sendable, Equatable {
     /// Serving, but with less than was loaded or without the self-test (`/health` says "degraded").
     public var degraded: Bool { !notServed.isEmpty || selfTestSkipped }
 
-    public init(maxTokens: Int, maxImageTokens: Int, bucketLengths: [Int], backend: String, functions: [String] = [],
-                notServed: [String] = [], selfTestSkipped: Bool = false)
+    public init(maxTokens: Int, maxImageTokens: Int, maxVideoFrames: Int = 0, bucketLengths: [Int], backend: String,
+                functions: [String] = [], notServed: [String] = [], selfTestSkipped: Bool = false)
     {
         self.maxTokens = maxTokens
         self.maxImageTokens = maxImageTokens
+        self.maxVideoFrames = maxVideoFrames
         self.bucketLengths = bucketLengths
         self.backend = backend
         self.functions = functions
@@ -48,6 +52,13 @@ public protocol EmbeddingRuntime: Sendable {
     func embed(images: [PreparedImage]) async throws -> [[Float]]
     /// Loads (and on first use compiles) every function this runtime will call.
     func warm() async throws
+    /// A vision tower that embeds images and videos by itself (mistral-multimodal-embed); nil when images go through
+    /// `embed(images:)` or are not supported.
+    var pooledVision: (any PooledVisionEncoder)? { get }
+}
+
+extension EmbeddingRuntime {
+    public var pooledVision: (any PooledVisionEncoder)? { nil }
 }
 
 /// A complete or clipped encoding, or a safe lower bound that exceeds the request's cap.
