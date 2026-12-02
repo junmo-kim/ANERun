@@ -372,9 +372,13 @@ def stage_mistral_assets(a):
         (stage / "NOTICE").write_text(
             f"{source['id']} by Mistral AI (Apache-2.0; see LICENSE).\n"
             f"Source: https://huggingface.co/{source['id']}/tree/{source['revision']}\n"
-            "ANERun converts the text tower into fp16 Core ML ML Programs: per-layer projection functions,\n"
-            "key-window attention functions and a packed short-text function. The bfloat16 token table and\n"
-            "the final RMSNorm and text projection weights (as float32), tokenizer and configuration are retained.\n",
+            "ANERun converts the text tower into fp16 Core ML ML Programs (MistralText): packed whole-tower\n"
+            "functions, per-layer projection functions and key-window attention functions. The bfloat16 token\n"
+            "table, the input and final RMSNorm and text projection weights (as float32), tokenizer and\n"
+            "configuration are retained. When the package includes ClipstralVision, tools/convert/clipstral_vision.py\n"
+            "converted the vision tower, patch merger, temporal encoder and visual projection into fp16 Core ML ML\n"
+            "Programs with numerically equivalent rearrangements (merge-group patch order, rotate-half RoPE,\n"
+            "scaled matmul operands); vision-selftest.bin holds vectors of the original model in float32.\n",
             encoding="utf-8",
         )
         for path in stage.iterdir():

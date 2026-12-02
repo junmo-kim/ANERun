@@ -213,6 +213,12 @@ def write_pplx(out, source, model=None):
     for name in ("tokenizer.json", "tokenizer_config.json", "config.json") + (("LICENSE",) if mistral else ()):
         if sha256(out / name) != source["sha256"][name]:
             raise ValueError(f"{name} differs from the pinned source")
+    vision = None
+    if mistral and (out / "vision-manifest.json").exists():
+        # The image and video package of clipstral_vision.py, built into the same directory.
+        from clipstral_vision import merged_section
+        vision, vision_files = merged_section(out)
+        files.extend(vision_files)
     m = {
         "contract_version": 1,
         "model": model,
@@ -234,6 +240,8 @@ def write_pplx(out, source, model=None):
             "precision": "fp16 ML Program, macOS 15",
         },
     }
+    if vision is not None:
+        m["vision"] = vision
     with TemporaryDirectory(prefix="_tmp_", dir=out) as tmp:
         staged = Path(tmp) / "manifest.json"
         staged.write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")

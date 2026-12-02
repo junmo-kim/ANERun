@@ -55,8 +55,26 @@ From this directory, with the converter environment above:
 W=../../.cache/mistral
 .venv/bin/python -I fetch.py models --model mistral-multimodal-embed --dest "$W/models"
 HF="$W/models/Mistral-Multimodal-Embed-1B"
-.venv/bin/python -I build.py --model mistral-multimodal-embed --hf-dir "$HF" --out "$W/dist"
+.venv/bin/python -I build.py --model mistral-multimodal-embed --hf-dir "$HF" --out "$W/dist" \
+  --stages convert,merge,assets,selftest
+# the image and video package into the same directory (see below), then one manifest for both
+.venv/bin/python -I clipstral_vision.py convert "$HF" "$W/work-vision"
+.venv/bin/python -I clipstral_vision.py compile "$W/work-vision" "$W/dist" && rm -r "$W/dist/ClipstralVision.mlmodelc"
+.venv/bin/python -I clipstral_vision.py selftest "$HF" "$W/dist"
+.venv/bin/python -I clipstral_vision.py manifest "$W/dist"
+.venv/bin/python -I build.py --model mistral-multimodal-embed --hf-dir "$HF" --out "$W/dist" --stages manifest
 ```
+
+The published package has no compiled models (`anerun` compiles on the destination Mac), so the commands above skip the
+text `compile` stage and remove the vision package's compiled copy before the manifest is written. When
+`vision-manifest.json` is present, the manifest stage checks it against the files and the package signatures,
+adds the vision files to `files` and the section without its file list as `vision`; `anerun` then loads both
+packages from the one directory and runs both self-tests. Without it the package is text only.
+
+Rebuilt on an M4 from the same pinned snapshot and package versions, `MistralText.mlpackage` and
+`ClipstralVision.mlpackage` have byte-identical weights and the same Core ML program as the earlier builds (the
+text one on an M4, the vision one on an M5 Ultra); only `model.mlmodel` (protobuf map order) and the package's
+`Manifest.json` (random item identifiers) differ as bytes.
 
 `clipstral.py` defines the functions; `clipstral_reference.py` writes the self-test from the model's own modeling code (`trust_remote_code`) in FP32 on the CPU, one route per packed function plus the tiled route. Every function is in one multifunction package, `MistralText`, which stores each weight once (1.0 GB for 35 functions). No function depends on the text length:
 
@@ -136,12 +154,13 @@ token counts and requires a cosine of at least 0.995 for every embedding.
 `opencv-python-headless` (the publisher's resize and video reader, for the references only).
 
 ```bash
-HF=<snapshot of the pinned revision>; W=<work dir>; D=<dist dir>
+HF=<snapshot of the pinned revision>; W=<work dir>; D=<the text package's dist dir>
 .venv/bin/python -I clipstral_vision.py convert "$HF" "$W"          # image_{256,512,768,1024}, frames16, temporal
 .venv/bin/python -I clipstral_vision.py compile "$W" "$D"           # mlpackage + mlmodelc
 .venv/bin/python -I clipstral_vision.py selftest "$HF" "$D"         # vision-selftest.json/.bin (publisher fp32)
 .venv/bin/python -I clipstral_vision.py selftest-run "$D"           # CPU + Neural Engine, exit 1 on failure
 .venv/bin/python -I clipstral_vision.py manifest "$D"               # vision-manifest.json (merged by the text build)
+.venv/bin/python -I test_clipstral_manifest.py                      # the merge, on filesystem fixtures
 .venv/bin/python -I clipstral_vision.py reference "$HF" cases.json <images and .mp4 files>
 ```
 

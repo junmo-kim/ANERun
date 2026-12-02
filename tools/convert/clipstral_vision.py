@@ -658,6 +658,33 @@ def manifest_section(dist):
     print(f"[manifest] {len(files)} files", flush=True)
 
 
+def merged_section(dist):
+    """(section, files) for the text build's manifest.json: <dist>/vision-manifest.json without its file list, after
+    checking that the listed files and the package's signatures are still the ones it describes, and the paths of
+    the vision files (the package, its compiled copy if present, the self-test) for the manifest's file list."""
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import manifest
+    dist = Path(dist)
+    section = json.load(open(dist / "vision-manifest.json"))
+    if section.get("package") != PACKAGE or section.get("source", {}).get("revision") != REVISION:
+        raise ValueError("vision-manifest.json is not this converter's ClipstralVision package")
+    if section["functions"] != manifest.signatures(str(dist / f"{PACKAGE}.mlpackage")):
+        raise ValueError("ClipstralVision.mlpackage differs from vision-manifest.json; rerun clipstral_vision.py manifest")
+    listed = {entry["path"]: entry for entry in section.pop("files")}
+    paths = sorted(p for p in (dist / f"{PACKAGE}.mlpackage").rglob("*") if p.is_file() and not p.name.startswith("."))
+    paths += [dist / name for name in section["selftest"]["files"]]
+    if {p.relative_to(dist).as_posix() for p in paths} != set(listed):
+        raise ValueError("the vision files differ from vision-manifest.json; rerun clipstral_vision.py manifest")
+    for p in paths:
+        entry = listed[p.relative_to(dist).as_posix()]
+        if p.stat().st_size != entry["size"] or manifest.sha256(p) != entry["sha256"]:
+            raise ValueError(f"{p} differs from vision-manifest.json; rerun clipstral_vision.py manifest")
+    compiled = dist / f"{PACKAGE}.mlmodelc"
+    paths += sorted(p for p in compiled.rglob("*") if p.is_file() and not p.name.startswith("."))
+    return section, paths
+
+
 def cosine(a, b):
     a, b = np.ravel(a).astype(np.float64), np.ravel(b).astype(np.float64)
     return float(a @ b / np.linalg.norm(a) / np.linalg.norm(b))
