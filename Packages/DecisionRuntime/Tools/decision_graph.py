@@ -444,7 +444,7 @@ class DeltaLayer(nn.Module):
         # Delta is linear in both values and incoming memory. Keep the small
         # context in scaled units through gate normalization, then restore state units.
         scale = self.recurrence_scale
-        if self.valen_recurrence:
+        if self.valen_recurrence and not self.subnormal_guard:
             # Preserve operand evaluation order in the qualified Valen graph.
             out, memory = self.delta(
                 self.unit_heads(q), self.unit_heads(k), self.tiles(heads(v * scale, c.value_heads)),
@@ -464,7 +464,8 @@ class DeltaLayer(nn.Module):
         if self.scaled_recurrence and not self.valen_recurrence and not self.subnormal_guard:
             memory = memory / scale
         history = self.pack(extended[..., 1 - c.taps:])
-        packed = torch.cat((history, self.pack(memory / scale if self.valen_recurrence else memory)), dim=1)
+        packed = torch.cat((history, self.pack(
+            memory / scale if self.valen_recurrence and not self.subnormal_guard else memory)), dim=1)
         return self.ff(residual + self.out(channels(out))), packed
 
 

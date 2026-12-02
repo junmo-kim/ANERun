@@ -25,7 +25,7 @@ PROFILES = {
 }
 
 # Profiles exported with power-of-two operand scaling and the Schur block solve.
-GUARDED = ("valen-2b", "glide-0.8b", "glide-2b", "glide-9b")
+GUARDED = ("valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b")
 
 
 def is_valen(profile):

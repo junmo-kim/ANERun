@@ -109,12 +109,15 @@ class TextStageTest(unittest.TestCase):
             embedding = model.embed_tokens(ids).transpose(1, 2).unsqueeze(2) * 64
             angles = torch.arange(length)[:, None] * 10_000_000 ** (-torch.arange(0, 8, 2) / 8)
             mask = torch.ones(length, length).triu(1) * -30000
-            for dtype, scaled, guard, atol in [
-                    (torch.float32, False, False, 2e-5), (torch.float16, False, False, 0.012),
-                    (torch.float32, True, False, 2e-5), (torch.float16, True, False, 0.012),
-                    (torch.float32, True, True, 2e-5), (torch.float16, True, True, 0.012)]:
-                with self.subTest(dtype=dtype, scaled=scaled, guard=guard):
-                    backbone = load_weights(tmp, dtype=dtype, scaled_recurrence=scaled, subnormal_guard=guard)
+            for dtype, scaled, valen, guard, atol in [
+                    (torch.float32, False, False, False, 2e-5), (torch.float16, False, False, False, 0.012),
+                    (torch.float32, True, False, False, 2e-5), (torch.float16, True, False, False, 0.012),
+                    (torch.float32, True, False, True, 2e-5), (torch.float16, True, False, True, 0.012),
+                    (torch.float32, True, True, False, 2e-5), (torch.float16, True, True, False, 0.012),
+                    (torch.float32, True, True, True, 2e-5), (torch.float16, True, True, True, 0.012)]:
+                with self.subTest(dtype=dtype, scaled=scaled, valen=valen, guard=guard):
+                    backbone = load_weights(tmp, dtype=dtype, scaled_recurrence=scaled,
+                                            valen_recurrence=valen, subnormal_guard=guard)
                     self.assertEqual(stage_ranges(backbone.cfg), [(0, 0), (1, 1)])
                     self.assertEqual(stage_ranges(backbone.cfg, pair_before_attention=True), [(0, 1)])
                     scan = ScanStage(backbone, 0, 0)
