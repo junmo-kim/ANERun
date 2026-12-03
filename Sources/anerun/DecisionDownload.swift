@@ -8,11 +8,11 @@ enum DecisionDownload {
     static let pins: [ModelID: [String: ModelSource]] = [
         .decision(.valen4B): [
             "h16g": ModelSource(
-                repository: "junmo-k/valen-4b-ane", revision: "8accf26d129ce8049a6891f88ce14f3080b6e2c0",
-                manifestSHA256: "ba16dc2e44ea478e352456897d4a1208ac0c88fd599189f58fe648a98b8bdb4f"),
+                repository: "junmo-k/valen-4b-ane", revision: "7c1bf221c4070984ab3482ef1d47d7999cebc4f8",
+                manifestSHA256: "fa6c5f5124e9f78643b55c459e6fc095cf9380ccfc8e5f4a9b271779ad2ec932"),
             "h17d": ModelSource(
-                repository: "junmo-k/valen-4b-ane", revision: "8accf26d129ce8049a6891f88ce14f3080b6e2c0",
-                manifestSHA256: "ba16dc2e44ea478e352456897d4a1208ac0c88fd599189f58fe648a98b8bdb4f"),
+                repository: "junmo-k/valen-4b-ane", revision: "7c1bf221c4070984ab3482ef1d47d7999cebc4f8",
+                manifestSHA256: "fa6c5f5124e9f78643b55c459e6fc095cf9380ccfc8e5f4a9b271779ad2ec932"),
         ],
         .decision(.valen2B): [
             "h16g": ModelSource(

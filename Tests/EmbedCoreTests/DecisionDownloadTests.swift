@@ -10,7 +10,7 @@ struct DecisionDownloadTests {
         for architecture in ["h16g", "h17d"] {
             let source = try DecisionDownload.source(model: model, architecture: architecture, repo: nil, revision: nil)
             #expect(source.repository == "junmo-k/valen-4b-ane")
-            #expect(source.manifestSHA256 == "ba16dc2e44ea478e352456897d4a1208ac0c88fd599189f58fe648a98b8bdb4f")
+            #expect(source.manifestSHA256 == "fa6c5f5124e9f78643b55c459e6fc095cf9380ccfc8e5f4a9b271779ad2ec932")
         }
         let error = #expect(throws: ServiceError.self) {
             try DecisionDownload.source(model: model, architecture: "h16s", repo: nil, revision: nil)
