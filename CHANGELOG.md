@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.3.6
 
-Installing a new revision over an earlier one no longer fails with `native_identity_failed` when a graph kept its name but changed bytes; the installer re-specializes that graph. This fixes upgrading GLiDE-9B from 0.3.3.
+[Valen-4B](https://huggingface.co/junmo-k/valen-4b-ane) takes the FP16 changes of the GLiDE packages. On the 52 English and Korean test inputs its largest difference in a candidate probability from the original model in FP32 fell from 0.036 to 0.0048, with the same answers, on both the M4 and the M5 Ultra; warm latency rose by at most 4 %. Graphs that did not change keep the bytes of the previous package, so `anerun models install --model valen-4b` upgrades an existing installation in place.
+
+Installing a new revision over an earlier one no longer fails with `native_identity_failed` when a graph kept its name but changed bytes; the installer replaces that graph's cached specialization and compiles it again. This fixes upgrading GLiDE-9B and GLiDE-2B from their 0.3.3 packages.
 
 ## v0.3.5
 
