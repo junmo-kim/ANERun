@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Installing a new revision over an earlier one no longer fails with `native_identity_failed` when a graph kept its name but changed bytes; the installer re-specializes that graph. This fixes upgrading GLiDE-9B from 0.3.3.
+
 ## v0.3.5
 
 [mistral-multimodal-embed](https://huggingface.co/junmo-k/mistral-multimodal-embed-ane) runs Mistral's Clipstral (Mistral-Multimodal-Embed-1B, Apache-2.0) on the Neural Engine: texts, images and 16-frame videos in one 1,024-dimensional space. The Core ML packages target macOS 15; the measurements below are from macOS 27. Install it with `anerun models install --model mistral-multimodal-embed`.

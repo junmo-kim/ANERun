@@ -33,6 +33,28 @@ enum PortableDecision {
         let assets: [Evidence]
     }
 
+    /// Cached specializations whose resources differ from this install's AOT receipt. Core AI keys the cache by
+    /// function name, so a graph that kept its name but changed bytes is served from the earlier revision's entry.
+    struct StaleSpecialization: Error, CustomStringConvertible {
+        let cache: URL
+        let rows: [(asset: String, key: String)]
+        var description: String { "native resources differ for \(rows.map(\.asset).joined(separator: ", "))" }
+    }
+
+    /// Removes exactly the stale key directories, each a direct child of the cache root.
+    static func removeStale(_ stale: StaleSpecialization) throws {
+        let root = stale.cache.standardizedFileURL
+        for row in stale.rows {
+            let key = root.appendingPathComponent(row.key).standardizedFileURL
+            guard !row.key.isEmpty, !row.key.contains("/"), row.key != ".", row.key != "..",
+                  key.deletingLastPathComponent().path == root.path else {
+                throw invalid("refusing to remove cache entry outside the specialization cache for \(row.asset)")
+            }
+            try FileManager.default.removeItem(at: key)
+            FileHandle.standardError.write(Data("removed stale specialization \(row.asset) key \(row.key)\n".utf8))
+        }
+    }
+
     static func invalid(_ message: String) -> ServiceError {
         ServiceError(.invalidInput, "invalid_portable_bundle", message)
     }
@@ -280,10 +302,15 @@ enum PortableDecision {
         let installed = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".aimodelc") }
         guard !installed.isEmpty, installed.count == receipt.assets.count, Set(installed) == Set(receipt.assets.map(\.asset)),
               Set(receipt.assets.map(\.key)).count == installed.count else { throw invalid("incomplete AOT receipt") }
+        var stale = [(asset: String, key: String)]()
         for row in receipt.assets {
-            try auditAsset(row, in: directory, cache: cache, elephant: receipt.elephant)
+            do { try auditAsset(row, in: directory, cache: cache, elephant: receipt.elephant) }
+            catch is StaleEntry { stale.append((row.asset, row.key)) }
         }
+        if !stale.isEmpty { throw StaleSpecialization(cache: cache, rows: stale) }
     }
+
+    struct StaleEntry: Error {}
 
     static func auditAsset(_ row: Evidence, in directory: URL, cache: URL, elephant: Bool) throws {
         try Task.checkCancellation()
@@ -299,7 +326,7 @@ enum PortableDecision {
         for variant in variants {
             let checked = try payload(variant, functions: row.functions, elephant: elephant)
             guard checked.symbols == row.symbols, checked.resource.lastPathComponent == row.resource,
-                  try SHA256Hasher.hex(fileAt: checked.resource) == row.sha256 else { throw invalid("native resources differ for \(row.asset)") }
+                  try SHA256Hasher.hex(fileAt: checked.resource) == row.sha256 else { throw StaleEntry() }
         }
     }
 }

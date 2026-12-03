@@ -121,17 +121,29 @@ enum DecisionDownload {
                     try PortableDecision.derive(in: stage, package: package, compile: compile)
                 }
             }, prepare: { directory in
-                do { try await prepare(directory) }
-                catch let load as CompiledFunctionLoadFailure where package.portable {
-                    try await recovery.recover(load, directory: directory, scratch: scratch, package: package, fetch: fetch)
+                func load() async throws {
+                    do { try await prepare(directory) }
+                    catch let load as CompiledFunctionLoadFailure where package.portable {
+                        try await recovery.recover(load, directory: directory, scratch: scratch, package: package, fetch: fetch)
+                    }
+                    catch let error as CompiledFunctionLoadFailure {
+                        throw ServiceError(.unavailable, "prepare_failed", "cannot prepare packed model: \(error)")
+                    }
                 }
-                catch let error as CompiledFunctionLoadFailure {
-                    throw ServiceError(.unavailable, "prepare_failed", "cannot prepare packed model: \(error)")
-                }
-                if package.portable {
-                    do { try await nativeAudit(directory) }
+                func audit() async throws -> PortableDecision.StaleSpecialization? {
+                    do { try await nativeAudit(directory); return nil }
+                    catch let stale as PortableDecision.StaleSpecialization { return stale }
                     catch let error as ServiceError where error.reason == "prepare_failed" { throw error }
                     catch { throw ServiceError(.invalidInput, "native_identity_failed", "native cache audit: \(error)") }
+                }
+                try await load()
+                guard package.portable, let stale = try await audit() else { return }
+                // Core AI keys its cache by function name, so an unchanged name with new package bytes loads the
+                // earlier revision's specialization. Drop exactly those entries and specialize from this package.
+                try PortableDecision.removeStale(stale)
+                try await load()
+                if let again = try await audit() {
+                    throw ServiceError(.invalidInput, "native_identity_failed", "native cache audit: \(again)")
                 }
             })
         } catch let error as ServiceError {

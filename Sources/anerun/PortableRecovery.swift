@@ -108,7 +108,8 @@ struct PortableRecovery {
               let row = receipt.assets.first(where: { $0.asset == load.asset }), row.functions.contains(load.function) else {
             throw PortableDecision.invalid("failed function is not in the verified AOT receipt")
         }
-        try PortableDecision.auditAsset(row, in: directory, cache: cacheRoot(), elephant: receipt.elephant)
+        do { try PortableDecision.auditAsset(row, in: directory, cache: cacheRoot(), elephant: receipt.elephant) }
+        catch is PortableDecision.StaleEntry { throw PortableDecision.invalid("native resources differ for \(row.asset)") }
         let name = String(load.asset.dropLast(suffix.count)) + ".aimodel"
         let source = scratch.appendingPathComponent(name)
         defer { try? FileManager.default.removeItem(at: source) }

@@ -6,7 +6,7 @@ import Testing
 @testable import anerun
 
 struct PortableDecisionTests {
-    @Test(arguments: ["local", "remote", "retry", "sourceHash", "partial", "missingEntry", "nativeResource", "wrongChip", "fallback", "fallbackRemote", "sourceLoadFails", "compiledRetryFails", "fallbackMismatch", "secondEntry", "sameEntry", "badReport"])
+    @Test(arguments: ["local", "remote", "retry", "sourceHash", "partial", "missingEntry", "nativeResource", "nativeResourcePersistent", "nativeBroken", "wrongChip", "fallback", "fallbackRemote", "sourceLoadFails", "compiledRetryFails", "fallbackMismatch", "secondEntry", "sameEntry", "badReport"])
     func verifiedActivation(_ scenario: String) async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -42,6 +42,7 @@ struct PortableDecisionTests {
         let index = inventory.jsonData()
         try index.write(to: source.appendingPathComponent(DecisionDownload.inventory))
         var prepared: URL?
+        var prepareCalls = 0
         var requests = [String]()
         var calls = 0
         let compiler: PortableDecision.Compiler = { _, output, arch in
@@ -88,11 +89,21 @@ struct PortableDecisionTests {
             prepared = directory
             #expect(!directory.lastPathComponent.contains(".partial-"))
             #expect((try? store.resolveDirectory()) == old)
+            prepareCalls += 1
             let native = cache.appendingPathComponent(digest + "/options/model.aimodelx")
             do {
+                try fm.createDirectory(at: cache.appendingPathComponent("other-key"), withIntermediateDirectories: true)
+                try Data([9]).write(to: cache.appendingPathComponent("other-key/marker"))
                 try fm.createDirectory(at: native.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.copyItem(at: directory.appendingPathComponent("stage.h16g.aimodelc"), to: native)
-                if scenario == "nativeResource" || scenario == "fallbackMismatch" { try Data([2]).write(to: native.appendingPathComponent("resources.bin")) }
+                if scenario == "nativeBroken" {
+                    try fm.createDirectory(at: native, withIntermediateDirectories: false)
+                } else {
+                    try fm.copyItem(at: directory.appendingPathComponent("stage.h16g.aimodelc"), to: native)
+                }
+                // A stale entry is what an earlier revision left under the same function name.
+                if (scenario == "nativeResource" && prepareCalls == 1) || scenario == "nativeResourcePersistent" || scenario == "fallbackMismatch" {
+                    try Data([2]).write(to: native.appendingPathComponent("resources.bin"))
+                }
             } catch { throw PortableDecision.invalid(error.localizedDescription) }
             if needsRecovery { throw CompiledFunctionLoadFailure(asset: "stage.h16g.aimodelc", function: "entry_b") }
         }
@@ -135,7 +146,12 @@ struct PortableDecisionTests {
                 result = try await DecisionInstall.install(source, model: model, store: store,
                     architecture: scenario == "wrongChip" ? "other" : "h16g", compile: compiler, nativeAudit: audit, recovery: recovery, prepare: prepare)
             }
-            #expect(["remote", "local", "retry", "fallback", "fallbackRemote", "secondEntry"].contains(scenario))
+            #expect(["remote", "local", "retry", "fallback", "fallbackRemote", "secondEntry", "nativeResource"].contains(scenario))
+            if scenario == "nativeResource" {
+                #expect(prepareCalls == 2)
+                #expect(fm.fileExists(atPath: cache.appendingPathComponent("other-key/marker").path))
+                #expect((try? Data(contentsOf: cache.appendingPathComponent(digest + "/options/model.aimodelx/resources.bin"))) == ir)
+            }
             #expect(try store.resolveDirectory() == result)
             #expect(prepared == result)
             #expect(!fm.fileExists(atPath: result.appendingPathComponent("stage.aimodel").path))
@@ -170,12 +186,21 @@ struct PortableDecisionTests {
         } catch {
             let expected = ["sameEntry": "prepare_failed", "badReport": "prepare_failed", "sourceHash": "invalid_portable_bundle", "missingEntry": "invalid_portable_bundle",
                             "sourceLoadFails": "invalid_portable_bundle", "compiledRetryFails": "invalid_portable_bundle",
-                            "fallbackMismatch": "invalid_portable_bundle", "partial": "partial_ane_placement", "nativeResource": "native_identity_failed", "wrongChip": "incompatible_architecture"]
+                            "fallbackMismatch": "invalid_portable_bundle", "partial": "partial_ane_placement", "nativeResourcePersistent": "native_identity_failed", "nativeBroken": "native_identity_failed", "wrongChip": "incompatible_architecture"]
             if scenario == "partial" { #expect(calls == 8) }
             if scenario == "missingEntry" { #expect(calls == 1) }
             #expect(error.reason == expected[scenario])
             #expect(try store.resolveDirectory() == old)
-            #expect((prepared != nil) == (scenario == "nativeResource" || needsRecovery))
+            #expect((prepared != nil) == (["nativeResourcePersistent", "nativeBroken"].contains(scenario) || needsRecovery))
+            if scenario == "nativeResourcePersistent" { #expect(prepareCalls == 2) }
+            if scenario == "nativeBroken" {
+                // A failure that is not a stale specialization deletes nothing and does not re-prepare.
+                #expect(prepareCalls == 1)
+                #expect(fm.fileExists(atPath: cache.appendingPathComponent(digest + "/options/model.aimodelx").path))
+            }
+            if ["nativeResourcePersistent", "nativeBroken"].contains(scenario) {
+                #expect(fm.fileExists(atPath: cache.appendingPathComponent("other-key/marker").path))
+            }
             #expect(sourceLoads == (["sourceLoadFails", "compiledRetryFails", "sameEntry", "badReport"].contains(scenario) ? 1 : 0))
             #expect(aotRetries == (["compiledRetryFails", "sameEntry", "badReport"].contains(scenario) ? 1 : 0))
         }
