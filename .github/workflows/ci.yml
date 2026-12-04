@@ -34,12 +34,8 @@ jobs:
         run: swift build -c release -Xlinker -s
 
       # CI=true: ModelTests skip (virtualized runners have no Neural Engine and no model).
-      # Video decoding takes minutes in the virtualized runners and starved timing-sensitive tests running beside it,
-      # so the suites that decode real clips run in their own step.
       - name: Test
-        run: swift test --skip 'ClipstralVideoTests|ClipstralServiceTests'
-      - name: Test video decoding
-        run: swift test --filter 'ClipstralVideoTests|ClipstralServiceTests'
+        run: swift test
 
       # A test process that aborts (e.g. a Swift runtime check) prints little; macOS writes a crash report a few
       # seconds later.
@@ -173,9 +169,7 @@ jobs:
       - name: Build
         run: swift build -c release
       - name: Test
-        run: swift test --skip 'ClipstralVideoTests|ClipstralServiceTests'
-      - name: Test video decoding
-        run: swift test --filter 'ClipstralVideoTests|ClipstralServiceTests'
+        run: swift test
 
       # A test process that aborts (e.g. a Swift runtime check) prints little; macOS writes a crash report.
       - name: Wait for crash reports
