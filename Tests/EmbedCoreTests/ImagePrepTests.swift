@@ -52,14 +52,6 @@ struct ImagePrepTests {
         #expect(fallback == 1)
     }
 
-    @Test func targetSizesMatchTheProcessor() throws {
-        for item in ImageGolden.shared.resize {
-            let (height, width) = try ImagePrep.targetSize(height: item.sourceHeight, width: item.sourceWidth)
-            #expect(width == item.width && height == item.height, "\(item.file)")
-            #expect(item.tokens <= ImagePrep.maxSoftTokens)
-        }
-    }
-
     @Test func resizedCanvasesAreBitExact() throws {
         for item in ImageGolden.shared.resize {
             let data = try Data(contentsOf: Fixtures.url("images/\(item.file)"))

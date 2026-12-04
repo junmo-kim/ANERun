@@ -44,12 +44,8 @@ struct ClipstralImagePrepTests {
     }
 
     @Test func targetSizesMatchKeepRatio() {
-        for item in ClipstralGolden.shared.cases {
-            let (height, width) = ClipstralImagePrep.targetSize(height: item.sourceHeight, width: item.sourceWidth,
-                                                                size: item.size)
-            #expect(width == item.width && height == item.height, "\(item.file) at \(item.size)")
-        }
-        // the model card's example: 200 x 900 at 672 px rounds up to 168 x 672
+        // The golden cases' sizes are checked end to end in resizeAndNormalizationAreBitExact; this is the model
+        // card's example: 200 x 900 at 672 px rounds up to 168 x 672.
         #expect(ClipstralImagePrep.targetSize(height: 200, width: 900, size: 672) == (168, 672))
     }
 
