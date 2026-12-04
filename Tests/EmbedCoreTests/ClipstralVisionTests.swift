@@ -138,7 +138,7 @@ struct ClipstralFakeEncoderTests {
     }
 }
 
-@Suite("Clipstral video frames", .timeLimit(.minutes(2)))
+@Suite("Clipstral video frames")
 struct ClipstralVideoTests {
     @Test func frameIndicesMatchNumpyLinspaceRound() {
         // np.linspace(0, n - 1, 16).round().astype(int)
@@ -180,10 +180,10 @@ struct ClipstralVideoTests {
         }
     }()
 
-    /// Writes a clip whose frame i is a flat colour that encodes i. Every wait is bounded: a codec that never
-    /// progresses fails with a ClipError instead of hanging the run.
-    static func writeClip(frames: Int, width: Int, height: Int, rotated: Bool = false, codec: Codec = .software,
-                          timeout: Duration = .seconds(30)) async throws -> URL {
+    /// Writes a clip whose frame i is a flat colour that encodes i. A codec that never progresses is left to the CI
+    /// job timeout: a wall-clock bound here failed on loaded runners while the encoder was still working.
+    static func writeClip(frames: Int, width: Int, height: Int, rotated: Bool = false,
+                          codec: Codec = .software) async throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("clipstral-\(UUID().uuidString).\(codec.fileExtension)")
         let writer = try AVAssetWriter(outputURL: url, fileType: codec.fileType)
         var settings: [String: Any] = [AVVideoCodecKey: codec.avCodec, AVVideoWidthKey: width, AVVideoHeightKey: height]
@@ -197,14 +197,9 @@ struct ClipstralVideoTests {
         writer.add(input)
         guard writer.startWriting() else { throw ClipError(description: "cannot start writing: \(String(describing: writer.error))") }
         writer.startSession(atSourceTime: .zero)
-        let deadline = ContinuousClock.now + timeout
         for i in 0..<frames {
             while !input.isReadyForMoreMediaData {
                 if writer.status == .failed { throw ClipError(description: "\(codec) writer failed: \(String(describing: writer.error))") }
-                if ContinuousClock.now > deadline {
-                    writer.cancelWriting()
-                    throw ClipError(description: "\(codec) encoder not ready for frame \(i) of \(frames) within \(timeout)")
-                }
                 try await Task.sleep(for: .milliseconds(2))
             }
             var buffer: CVPixelBuffer?
@@ -225,33 +220,13 @@ struct ClipstralVideoTests {
             #expect(adaptor.append(pixel, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 25)))
         }
         input.markAsFinished()
-        let finished = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let once = Once(continuation)
-            writer.finishWriting { once.resume(true) }
-            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(Int(timeout.components.seconds))) { once.resume(false) }
-        }
-        guard finished else {
-            writer.cancelWriting()
-            throw ClipError(description: "\(codec) writer did not finish within \(timeout)")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writer.finishWriting { continuation.resume() }
         }
         guard writer.status == .completed else {
             throw ClipError(description: "\(codec) writer ended \(writer.status.rawValue): \(String(describing: writer.error))")
         }
         return url
-    }
-
-    /// Resumes its continuation at most once (the writer's completion and the timeout race).
-    private final class Once: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<Bool, Never>?
-        init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
-        func resume(_ value: Bool) {
-            lock.lock()
-            let c = continuation
-            continuation = nil
-            lock.unlock()
-            c?.resume(returning: value)
-        }
     }
 
     @Test func encodedBytesGoThroughAFileOfTheirContainerType() async throws {

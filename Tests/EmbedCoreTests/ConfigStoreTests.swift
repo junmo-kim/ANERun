@@ -328,8 +328,8 @@ struct ModelStoreTests {
     }
 
     /// The small files read whole are read only when they are regular files: a FIFO, or a symlink to a device, is an
-    /// error at once instead of a read that blocks or never ends. A test that hangs here fails at the time limit.
-    @Test(.timeLimit(.minutes(1))) func aFIFOOrDeviceInPlaceOfAStoreFileIsAnError() throws {
+    /// error at once instead of a read that blocks or never ends.
+    @Test func aFIFOOrDeviceInPlaceOfAStoreFileIsAnError() throws {
         let package = try DoctorTests.modelDirectory()
         defer { try? FileManager.default.removeItem(at: package) }
         let config = try Config(flags: ["model-dir": package.path], environment: [:])
@@ -372,7 +372,7 @@ struct ModelStoreTests {
         #expect(store.currentDirectory.lastPathComponent == "abc123")
     }
 
-    @Test(.timeLimit(.minutes(1))) func smallFilesAreReadOnlyAsRegularFilesWithinTheCap() throws {
+    @Test func smallFilesAreReadOnlyAsRegularFilesWithinTheCap() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("a.json")

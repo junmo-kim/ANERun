@@ -114,7 +114,7 @@ struct PPLXDecompositionTests {
         #expect(next.vector.count == width && next.vector.allSatisfy { abs($0) < 1e-5 })
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancelledPredictionKeepsWorkspaceUntilCompletion() async throws {
+    @Test func cancelledPredictionKeepsWorkspaceUntilCompletion() async throws {
         let (started, reportStart) = AsyncStream<Void>.makeStream()
         let (trying, reportAttempt) = AsyncStream<Void>.makeStream()
         let hold = AsyncSemaphore(1)

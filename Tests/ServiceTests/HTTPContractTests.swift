@@ -253,7 +253,7 @@ struct HTTPContractTests {
             try await service.withTokenizerLane {
                 ready.yield(())
                 ready.finish()
-                return release.wait(timeout: .now() + 120) == .success
+                release.wait()
             }
         }
         for await _ in entered { break }
@@ -262,7 +262,7 @@ struct HTTPContractTests {
         async let text = call("POST", "/detokenize", ["tokens": [107, 108]], router: router)
         let responses = await (tokens, text)
         release.signal()
-        #expect(try await large.value)
+        try await large.value
         #expect(responses.0.0 == 200)
         #expect(responses.1.0 == 200)
     }

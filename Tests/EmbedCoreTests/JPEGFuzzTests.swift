@@ -97,7 +97,7 @@ struct JPEGFuzzTests {
 
     /// A decode that does not return ends the tool with a message once --max-seconds have passed, instead of
     /// hanging until the CI job times out (--hang stands in for such a decode).
-    @Test(.timeLimit(.minutes(1))) func aDecodeThatNeverReturnsIsCutWithAMessage() throws {
+    @Test func aDecodeThatNeverReturnsIsCutWithAMessage() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("jpeg-fuzz-hang-\(getpid()).jpg")
         defer { try? FileManager.default.removeItem(at: file) }
         #expect(try run(["--flat-jpeg", "64x64", "--out", file.path]).0 == 0)

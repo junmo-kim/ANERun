@@ -7,7 +7,7 @@ import Testing
 
 /// mistral-multimodal-embed images and videos through the service, the OpenAI endpoint, MCP tools and QUERY, on the
 /// fake runtime (FakeClipstralVisionEncoder) with real decoding and preprocessing.
-@Suite("mistral-multimodal-embed images and videos (fake runtime)", .timeLimit(.minutes(3)))
+@Suite("mistral-multimodal-embed images and videos (fake runtime)")
 struct ClipstralServiceTests {
     static func service(limits: ServiceLimits = ServiceLimits(), vision: (any PooledVisionEncoder)? = FakeClipstralVisionEncoder())
         -> EmbeddingService

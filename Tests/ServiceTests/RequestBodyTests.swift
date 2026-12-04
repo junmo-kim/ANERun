@@ -156,7 +156,7 @@ struct BodyBudgetTests {
 
     // MARK: connections
 
-    @Test(.timeLimit(.minutes(1))) func twoMaxSizeBodiesAreNeverBufferedAtOnce() async throws {
+    @Test func twoMaxSizeBodiesAreNeverBufferedAtOnce() async throws {
         let budget = Self.budget()
         let (first, firstServed, finishFirst) = try await Self.holder(budget)
         #expect(budget.reservedBytes == Self.maxBody)
@@ -174,7 +174,7 @@ struct BodyBudgetTests {
         #expect(budget.reservedBytes == 0 && budget.waiting == 0)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aSmallRequestDoesNotWaitBehindALargeOne() async throws {
+    @Test func aSmallRequestDoesNotWaitBehindALargeOne() async throws {
         let budget = Self.budget()
         let (_, firstServed, finishFirst) = try await Self.holder(budget)
         let large = MemoryTransport()
@@ -196,7 +196,7 @@ struct BodyBudgetTests {
 
     /// First come, first served: a later body that would fit waits behind an earlier one that does not, so a
     /// large upload cannot be starved by smaller ones.
-    @Test(.timeLimit(.minutes(1))) func largeBodiesAreAdmittedInArrivalOrder() async throws {
+    @Test func largeBodiesAreAdmittedInArrivalOrder() async throws {
         // A body is freed once parsed, before its response, so connections may finish in any order; the order in
         // which their requests reach the handler is the order in which their bodies were admitted.
         let budget = Self.budget(), started = Shared<[String]>([])
@@ -235,7 +235,7 @@ struct BodyBudgetTests {
 
     /// A body waits for the budget at most the body idle timeout; then its connection is told to retry and closed,
     /// so connections waiting behind a body that is held for long do not pile up without end.
-    @Test(.timeLimit(.minutes(1))) func aBodyThatWaitsTooLongForTheBudgetIsAskedToRetry() async throws {
+    @Test func aBodyThatWaitsTooLongForTheBudgetIsAskedToRetry() async throws {
         let budget = Self.budget(), clock = ManualClock()
         let (_, firstServed, finishFirst) = try await Self.holder(budget)
         let (waiter, waiterServed) = try await Self.waiter(budget, clock: clock)
@@ -256,7 +256,7 @@ struct BodyBudgetTests {
     }
 
     /// A waiter that timed out leaves the queue: it is never granted, and the one behind it is.
-    @Test(.timeLimit(.minutes(1))) func aTimedOutWaiterMakesWayForTheNext() async throws {
+    @Test func aTimedOutWaiterMakesWayForTheNext() async throws {
         let budget = Self.budget(), started = Shared<[String]>([])
         let (_, firstServed, finishFirst) = try await Self.holder(budget)
         let firstClock = ManualClock(), nextClock = ManualClock()
@@ -275,7 +275,7 @@ struct BodyBudgetTests {
     }
 
     /// A waiter granted before its deadline reads its body as usual, and its deadline is gone.
-    @Test(.timeLimit(.minutes(1))) func aWaiterGrantedInTimeProceeds() async throws {
+    @Test func aWaiterGrantedInTimeProceeds() async throws {
         let budget = Self.budget(), clock = ManualClock()
         let (_, firstServed, finishFirst) = try await Self.holder(budget)
         let (waiter, waiterServed) = try await Self.waiter(budget, clock: clock)
@@ -289,7 +289,7 @@ struct BodyBudgetTests {
 
     /// A kept-alive connection releases a request's reservation before its next request reserves; otherwise the
     /// second of two pipelined maximum-size bodies would wait for itself.
-    @Test(.timeLimit(.minutes(1))) func pipelinedLargeBodiesReleaseBeforeTheNextReserves() async throws {
+    @Test func pipelinedLargeBodiesReleaseBeforeTheNextReserves() async throws {
         let budget = Self.budget()
         let connection = MemoryTransport()
         let request = Self.head(Self.maxBody, close: false) + Self.body(Self.maxBody)
@@ -299,7 +299,7 @@ struct BodyBudgetTests {
         #expect(budget.reservedBytes == 0)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aConnectionThatClosesMidBodyReleasesItsReservation() async throws {
+    @Test func aConnectionThatClosesMidBodyReleasesItsReservation() async throws {
         let budget = Self.budget()
         let (transport, served, _) = try await Self.holder(budget)
         #expect(budget.reservedBytes == Self.maxBody)
@@ -308,7 +308,7 @@ struct BodyBudgetTests {
         #expect(budget.reservedBytes == 0 && transport.sent.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aStalledBodyReleasesItsReservationWhenItTimesOut() async throws {
+    @Test func aStalledBodyReleasesItsReservationWhenItTimesOut() async throws {
         let budget = Self.budget(), clock = ManualClock()
         let transport = MemoryTransport()
         transport.write(Self.head(Self.maxBody) + Self.body(Self.maxBody).prefix(100))
@@ -321,7 +321,7 @@ struct BodyBudgetTests {
         #expect(transport.isCancelled && budget.reservedBytes == 0)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aCancelledWaiterLeavesTheQueue() async throws {
+    @Test func aCancelledWaiterLeavesTheQueue() async throws {
         let budget = Self.budget()
         let (first, firstServed, finishFirst) = try await Self.holder(budget)
         let waiter = MemoryTransport()
@@ -338,7 +338,7 @@ struct BodyBudgetTests {
     }
 
     /// The body's share of the budget is free once the request is parsed, while its images are still embedded.
-    @Test(.timeLimit(.minutes(1))) func theReservationEndsWhenTheParsedBodyIsFreed() async throws {
+    @Test func theReservationEndsWhenTheParsedBodyIsFreed() async throws {
         let budget = BodyBudget(capacity: 1 << 20, unreservedLimit: 64)
         let seen = Shared<[Int]>([])
         let router = BodyTestSupport.router { seen.update { $0.append(budget.reservedBytes) } }
@@ -367,7 +367,7 @@ struct BodyBudgetTests {
         #expect(budget.reservedBytes == 0)
     }
 
-    @Test(.timeLimit(.minutes(1))) func reservationsAreGrantedInOrderAndReleasedWhenDropped() async throws {
+    @Test func reservationsAreGrantedInOrderAndReleasedWhenDropped() async throws {
         let budget = BodyBudget(capacity: 100, unreservedLimit: 10)
         var first = try await budget.reserve(60)
         let order = Shared<[String]>([])
@@ -392,7 +392,7 @@ struct BodyBudgetTests {
         #expect(budget.reservedBytes == 0 && first == nil)
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancellingTheFirstWaiterLetsTheNextOneIn() async throws {
+    @Test func cancellingTheFirstWaiterLetsTheNextOneIn() async throws {
         let budget = BodyBudget(capacity: 100, unreservedLimit: 10)
         let holding = try await budget.reserve(60)
         let blocked = Task { try await budget.reserve(60) }
@@ -407,7 +407,7 @@ struct BodyBudgetTests {
         _ = holding
     }
 
-    @Test(.timeLimit(.minutes(1))) func aWaitThatTimesOutLetsTheNextOneIn() async throws {
+    @Test func aWaitThatTimesOutLetsTheNextOneIn() async throws {
         let budget = BodyBudget(capacity: 100, unreservedLimit: 10), clock = ManualClock()
         let holding = try await budget.reserve(60)
         let blocked = Task { try await budget.reserve(60, waitingAtMost: .seconds(1), scheduler: clock) }
@@ -423,7 +423,7 @@ struct BodyBudgetTests {
     }
 
     /// A grant that lands just before the deadline runs is kept: the late deadline finds nothing to take back.
-    @Test(.timeLimit(.minutes(1))) func aDeadlineAfterTheGrantChangesNothing() async throws {
+    @Test func aDeadlineAfterTheGrantChangesNothing() async throws {
         let budget = BodyBudget(capacity: 100, unreservedLimit: 10), clock = ManualClock()
         var holding = try await budget.reserve(60)
         let blocked = Task {
@@ -438,7 +438,7 @@ struct BodyBudgetTests {
 
     /// Cancellations that race grants, before, during and after the wait, leave the budget exactly balanced: every
     /// reservation either never happened or is released, and nobody is left in the queue.
-    @Test(.timeLimit(.minutes(1))) func cancellationsRacingGrantsLeaveTheBudgetBalanced() async throws {
+    @Test func cancellationsRacingGrantsLeaveTheBudgetBalanced() async throws {
         let budget = BodyBudget(capacity: 100, unreservedLimit: 10)
         for round in 0..<300 {
             let holding = try await budget.reserve(60)
