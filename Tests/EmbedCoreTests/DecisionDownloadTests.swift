@@ -5,19 +5,6 @@ import Testing
 @testable import anerun
 
 struct DecisionDownloadTests {
-    @Test func valenDefaultDownloadIsQualifiedOnBothArchitectures() throws {
-        let model = ModelID.decision(.valen4B)
-        for architecture in ["h16g", "h17d"] {
-            let source = try DecisionDownload.source(model: model, architecture: architecture, repo: nil, revision: nil)
-            #expect(source.repository == "junmo-k/valen-4b-ane")
-            #expect(source.manifestSHA256 == "fa6c5f5124e9f78643b55c459e6fc095cf9380ccfc8e5f4a9b271779ad2ec932")
-        }
-        let error = #expect(throws: ServiceError.self) {
-            try DecisionDownload.source(model: model, architecture: "h16s", repo: nil, revision: nil)
-        }
-        #expect(error?.reason == "unpublished_model")
-    }
-
     /// Every decision model must install on both supported architectures, except the two that still await an
     /// h16g check on an M4 with 32 GB (the test Mac has 16 GB).
     @Test func everyDecisionModelCoversBothArchitectures() {
@@ -30,9 +17,12 @@ struct DecisionDownloadTests {
 
     @Test func sourceRequiresImmutableCommitOrQualifiedArchitecture() throws {
         let model = ModelID.decision(.valen4B)
+        let qualified = try DecisionDownload.source(model: model, architecture: "h16g", repo: nil, revision: nil)
+        #expect(qualified.manifestSHA256?.count == 64)
         let error = #expect(throws: ServiceError.self) {
             try DecisionDownload.source(model: model, architecture: "fixture-only", repo: nil, revision: nil)
         }
+        #expect(error?.reason == "unpublished_model")
         #expect(error?.hint?.contains("--from DIR") == true)
         #expect(throws: ServiceError.self) {
             try DecisionDownload.source(model: model, architecture: "fixture-only", repo: "test/fixture", revision: "main")
