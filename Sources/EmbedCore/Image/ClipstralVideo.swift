@@ -108,12 +108,24 @@ public enum ClipstralVideo {
         }
         var decoded: [Int: Frame] = [:]
         var index = 0
+        // Number samples the way sampleCount counts them, so a sample that comes back without an image (a frame the
+        // decoder dropped) keeps its place instead of shifting every later frame onto the wrong index.
         while index <= indices.last!, let sample = output.copyNextSampleBuffer() {
-            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            if wanted.contains(index) {
-                decoded[index] = try transform(try rgb(buffer, conversion: conversion, transform: rotation))
+            let samples = CMSampleBufferGetNumSamples(sample)
+            if let buffer = CMSampleBufferGetImageBuffer(sample) {
+                if wanted.contains(index) {
+                    decoded[index] = try transform(try rgb(buffer, conversion: conversion, transform: rotation))
+                }
+                index += max(samples, 1)
+            } else {
+                if samples > 0, let missing = (index..<index + samples).first(where: wanted.contains) {
+                    throw ImageError.decode("frame \(missing) of \(total) did not decode")
+                }
+                index += samples
             }
-            index += 1
+        }
+        if reader.status == .failed {
+            throw ImageError.decode("cannot decode the video: \(reader.error?.localizedDescription ?? "unknown error")")
         }
         reader.cancelReading()
         // A container that announces more frames than it decodes: OpenCV's read() fails there, and so do we.
