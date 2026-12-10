@@ -2,6 +2,8 @@
 
 ## Valen-4B on Apple M4
 
+These traces are from v0.3.1. The current Valen packages were compared on 52 inputs; the [decision model table](../README.md#decision-models) gives those results.
+
 Measured on a 16 GiB M4 Mac mini (h16g), macOS 27.0.1. In the seven-input suite, each case went to a separate, initially unloaded server process. The client measured the whole first HTTP round trip and one immediate repeat. All 14 responses from the final executable matched the pinned publisher FP32 reference on the selected answer and token counts. The largest absolute difference across candidate probabilities was 0.000419, on a Korean negation input.
 
 Each row identifies the measured executable by its SHA-256 prefix. The text ranges span six inputs. Each image row records one pair.
@@ -58,6 +60,10 @@ The FP16 graph of 0.3.2 and earlier differed from the same reference by up to 0.
 The package of 0.3.3 and earlier differed from the same reference by up to 0.019 on the short inputs and 0.0065 on the long ones. 0.3.4 applies the GLiDE-2B changes to GLiDE-9B, with a smaller input scale for the MLP down projections because their outputs reach about 110.
 
 The first attempt did not install on the M5 Ultra. When a model's weights are large, `aned` hands the final on-device compilation to `ANELargeModelCompilerService`, and that service aborted on the guarded graph with `Invalid TD exists`. The h17d DMA validator rejects the cache hint the compiler had assigned to a source read with a stride of 63 bytes or less: the per-head decay factors, sliced to one value per tile and broadcast into the recurrent memory. launchd then delays the next start of the crashed service by about 20 minutes, and `aned` falls back to the resident `ANECompilerService`, which compiled the stages but kept their memory until it stopped responding near 10 GiB. The decay factors are now computed on the whole tile and widened to the value width before they scale the memory, which leaves the arithmetic unchanged. All 96 assets compiled on the device without an error, and the first request to a new server took 269 s instead of 67 minutes.
+
+## Embeddings and decisions on one Mac (M5 Ultra)
+
+The same EmbeddingGemma 2 process (64-token cap) stayed loaded while the decision server switched from Elephant-1 to GLiDE-9B. Six pairs of overlapping warm HTTP requests per model returned the same embedding vectors and decision probabilities as separate requests. Median decision latency for the tested text input was 846 ms with Elephant-1 and 507 ms with GLiDE-9B.
 
 ## pplx-embed-v1-0.6b on Apple M4
 
