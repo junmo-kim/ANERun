@@ -74,9 +74,9 @@ struct DecisionSelfTestTests {
 
     /// Every bundled reference belongs to a pinned package, names its model and covers at least one case.
     @Test func everyGoldenBelongsToAPinnedPackage() throws {
-        let pinned = Dictionary(DecisionDownload.pins.flatMap { model, sources in
-            sources.map { architecture, source in (source.manifestSHA256 ?? "", (model.rawValue, Set([architecture]))) }
-        }, uniquingKeysWith: { ($0.0, $0.1.union($1.1)) })
+        let pinned = Dictionary(uniqueKeysWithValues: DecisionDownload.pins.compactMap { model, pin in
+            pin.source.manifestSHA256.map { ($0, (model.rawValue, pin.verified)) }
+        })
         for json in DecisionGoldens.all {
             let golden = try JSONDecoder().decode(DecisionSelfTest.Golden.self, from: Data(json.utf8))
             #expect(golden.format == "anerun-decision-selftest/1")

@@ -2,63 +2,51 @@ import DecisionRuntime
 import EmbedCore
 import Foundation
 
+struct DecisionPin {
+    let source: ModelSource
+    let verified: Set<String>
+}
+
 enum DecisionDownload {
     static let inventory = "decision-manifest.json"
-    // Add a source only after the exact published revision has passed qualification on this architecture.
-    static let pins: [ModelID: [String: ModelSource]] = [
-        .decision(.valen4B): [
-            "h16g": ModelSource(
-                repository: "junmo-k/valen-4b-ane", revision: "7c1bf221c4070984ab3482ef1d47d7999cebc4f8",
-                manifestSHA256: "fa6c5f5124e9f78643b55c459e6fc095cf9380ccfc8e5f4a9b271779ad2ec932"),
-            "h17d": ModelSource(
-                repository: "junmo-k/valen-4b-ane", revision: "7c1bf221c4070984ab3482ef1d47d7999cebc4f8",
-                manifestSHA256: "fa6c5f5124e9f78643b55c459e6fc095cf9380ccfc8e5f4a9b271779ad2ec932"),
-        ],
-        .decision(.valen2B): [
-            "h16g": ModelSource(
-                repository: "junmo-k/valen-2b-ane", revision: "c069808adf56b260d76fd91cc878a5c6f0eada18",
-                manifestSHA256: "f143b1e5a2c61ca51c5a94b89818f79f70c5d93e7a2e7845cf188375d4172734"),
-            "h17d": ModelSource(
-                repository: "junmo-k/valen-2b-ane", revision: "c069808adf56b260d76fd91cc878a5c6f0eada18",
-                manifestSHA256: "f143b1e5a2c61ca51c5a94b89818f79f70c5d93e7a2e7845cf188375d4172734"),
-        ],
-        .decision(.valen08B): [
-            "h16g": ModelSource(
-                repository: "junmo-k/valen-0.8b-ane", revision: "a1f96736af5d61342a0a0554c2b91960e748683c",
-                manifestSHA256: "2fc83dc4039f94a8fcd12365575f137b547216311107d8f071f6c247d9e97463"),
-            "h17d": ModelSource(
-                repository: "junmo-k/valen-0.8b-ane", revision: "a1f96736af5d61342a0a0554c2b91960e748683c",
-                manifestSHA256: "2fc83dc4039f94a8fcd12365575f137b547216311107d8f071f6c247d9e97463"),
-        ],
-        .decision(.glide08B): [
-            "h16g": ModelSource(
-                repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",
-                manifestSHA256: "09094383126314a1b59800f08940f0fc1ebe8c69a142f0b9b0812a578d73643d"),
-            "h17d": ModelSource(
-                repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",
-                manifestSHA256: "09094383126314a1b59800f08940f0fc1ebe8c69a142f0b9b0812a578d73643d"),
-        ],
-        .decision(.glide2B): [
-            "h16g": ModelSource(
-                repository: "junmo-k/glide-2b-ane", revision: "1d003dd19a096c701cad77f7ae5cdfea8afd172a",
-                manifestSHA256: "b00024b890c0ca19f689c65fbf0851a50bc57036a38494109909bf9fdbb3fec9"),
-            "h17d": ModelSource(
-                repository: "junmo-k/glide-2b-ane", revision: "1d003dd19a096c701cad77f7ae5cdfea8afd172a",
-                manifestSHA256: "b00024b890c0ca19f689c65fbf0851a50bc57036a38494109909bf9fdbb3fec9"),
-        ],
-        .decision(.glide9B): ["h17d": ModelSource(
-            repository: "junmo-k/glide-9b-ane", revision: "0f53aae30f8234c9f89a043c9d334f482a69618f",
-            manifestSHA256: "b3683e662990b72ed4c269d2476131457e4d8c3bcd19cdfc69d566c23e3fc9cb")],
-        .decision(.elephant1): ["h17d": ModelSource(
-            repository: "junmo-k/elephant-1-ane", revision: "24addcc73080d278cbe1f9833eea58db4487da64",
-            manifestSHA256: "298bd3b5411b87a3fee7d6d30384978667d8ca7b984fc4f0a44b5fbe82c90e1f")],
+    // `verified` lists the Neural Engine architectures on which this exact revision was compared with the original
+    // checkpoint. Other architectures may install it too; the install-time self-test decides whether it is activated.
+    static let pins: [ModelID: DecisionPin] = [
+        .decision(.valen4B): DecisionPin(
+            source: ModelSource(repository: "junmo-k/valen-4b-ane", revision: "7c1bf221c4070984ab3482ef1d47d7999cebc4f8",
+                                manifestSHA256: "fa6c5f5124e9f78643b55c459e6fc095cf9380ccfc8e5f4a9b271779ad2ec932"),
+            verified: ["h16g", "h17d"]),
+        .decision(.valen2B): DecisionPin(
+            source: ModelSource(repository: "junmo-k/valen-2b-ane", revision: "c069808adf56b260d76fd91cc878a5c6f0eada18",
+                                manifestSHA256: "f143b1e5a2c61ca51c5a94b89818f79f70c5d93e7a2e7845cf188375d4172734"),
+            verified: ["h16g", "h17d"]),
+        .decision(.valen08B): DecisionPin(
+            source: ModelSource(repository: "junmo-k/valen-0.8b-ane", revision: "a1f96736af5d61342a0a0554c2b91960e748683c",
+                                manifestSHA256: "2fc83dc4039f94a8fcd12365575f137b547216311107d8f071f6c247d9e97463"),
+            verified: ["h16g", "h17d"]),
+        .decision(.glide08B): DecisionPin(
+            source: ModelSource(repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",
+                                manifestSHA256: "09094383126314a1b59800f08940f0fc1ebe8c69a142f0b9b0812a578d73643d"),
+            verified: ["h16g", "h17d"]),
+        .decision(.glide2B): DecisionPin(
+            source: ModelSource(repository: "junmo-k/glide-2b-ane", revision: "1d003dd19a096c701cad77f7ae5cdfea8afd172a",
+                                manifestSHA256: "b00024b890c0ca19f689c65fbf0851a50bc57036a38494109909bf9fdbb3fec9"),
+            verified: ["h16g", "h17d"]),
+        .decision(.glide9B): DecisionPin(
+            source: ModelSource(repository: "junmo-k/glide-9b-ane", revision: "0f53aae30f8234c9f89a043c9d334f482a69618f",
+                                manifestSHA256: "b3683e662990b72ed4c269d2476131457e4d8c3bcd19cdfc69d566c23e3fc9cb"),
+            verified: ["h17d"]),
+        .decision(.elephant1): DecisionPin(
+            source: ModelSource(repository: "junmo-k/elephant-1-ane", revision: "24addcc73080d278cbe1f9833eea58db4487da64",
+                                manifestSHA256: "298bd3b5411b87a3fee7d6d30384978667d8ca7b984fc4f0a44b5fbe82c90e1f"),
+            verified: ["h17d"]),
     ]
 
-    static func source(model: ModelID, architecture: String, repo: String?, revision: String?) throws(ServiceError) -> ModelSource {
+    static func source(model: ModelID, repo: String?, revision: String?) throws(ServiceError) -> ModelSource {
         let source: ModelSource
         if repo == nil && revision == nil {
-            guard let pin = pins[model]?[architecture], pin.manifestSHA256?.count == 64 else {
-                throw ServiceError(.unavailable, "unpublished_model", "no qualified package for \(model.rawValue) on \(architecture)",
+            guard let pin = pins[model]?.source, pin.manifestSHA256?.count == 64 else {
+                throw ServiceError(.unavailable, "unpublished_model", "no published package for \(model.rawValue)",
                                    hint: "run anerun models install --model \(model.rawValue) --from DIR with a matching packed bundle")
             }
             source = pin
@@ -66,7 +54,7 @@ enum DecisionDownload {
             guard let repo, let revision else {
                 throw .badRequest("invalid_model_source", "supply both --repo OWNER/NAME and --revision FULL_COMMIT")
             }
-            if let pin = pins[model]?[architecture], pin.repository == repo, pin.revision == revision.lowercased() {
+            if let pin = pins[model]?.source, pin.repository == repo, pin.revision == revision.lowercased() {
                 source = pin
             } else {
                 source = ModelSource(repository: repo, revision: revision.lowercased())
@@ -171,6 +159,8 @@ struct DecisionPackage {
     }
 
     let portable: Bool
+    /// Whether the package lists this device's architecture among those it was verified on.
+    let verified: Bool
     let bytes: Data
     let model: ModelID
     let architecture: String
@@ -191,8 +181,11 @@ struct DecisionPackage {
             throw ServiceError(.invalidInput, "invalid_manifest", "unsupported decision inventory format")
         }
         portable = header.format == "portable-v1"
+        // A portable package compiles on the device, so an architecture it was not verified on may still install it;
+        // the install-time self-test decides. A prebuilt package runs only on the architecture it was built for.
         let supported = portable ? (header.architectures ?? []) : [header.architecture ?? ""]
-        guard supported.contains(architecture) else {
+        verified = supported.contains(architecture)
+        guard portable || verified else {
             throw ServiceError(.invalidInput, "incompatible_architecture", "package supports \(supported.joined(separator: ", ")), device is \(architecture)",
                                hint: "use anerun models install --model \(model.rawValue) --from DIR with a matching bundle")
         }

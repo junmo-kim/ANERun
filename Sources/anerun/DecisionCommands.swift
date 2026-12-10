@@ -46,8 +46,7 @@ enum DecisionCommands {
                     target = try await DecisionInstall.install(source, model: model, store: store, architecture: AIModel.deviceArchitectureName, prepare: prepareForInstall)
                 } else {
                     let architecture = AIModel.deviceArchitectureName
-                    let source = try DecisionDownload.source(model: model, architecture: architecture,
-                                                             repo: arguments.value("repo"), revision: arguments.value("revision"))
+                    let source = try DecisionDownload.source(model: model, repo: arguments.value("repo"), revision: arguments.value("revision"))
                     target = try await DecisionDownload.install(source, model: model, architecture: architecture, store: store,
                                                                 fetch: ModelDownloader(source: source).fetch, prepare: prepareForInstall)
                 }

@@ -6,9 +6,10 @@ import Testing
 @testable import anerun
 
 struct PortableDecisionTests {
-    @Test(arguments: ["local", "remote", "retry", "sourceHash", "partial", "missingEntry", "nativeResource", "nativeResourcePersistent", "nativeBroken", "wrongChip", "fallback", "fallbackRemote", "sourceLoadFails", "compiledRetryFails", "fallbackMismatch", "secondEntry", "sameEntry", "badReport"])
+    @Test(arguments: ["local", "remote", "retry", "sourceHash", "partial", "missingEntry", "nativeResource", "nativeResourcePersistent", "nativeBroken", "unverifiedChip", "fallback", "fallbackRemote", "sourceLoadFails", "compiledRetryFails", "fallbackMismatch", "secondEntry", "sameEntry", "badReport"])
     func verifiedActivation(_ scenario: String) async throws {
         let fm = FileManager.default
+        let device = scenario == "unverifiedChip" ? "other" : "h16g"
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let source = root.appendingPathComponent("input")
@@ -48,7 +49,7 @@ struct PortableDecisionTests {
         let compiler: PortableDecision.Compiler = { _, output, arch in
             calls += 1
             #expect(!fm.fileExists(atPath: output.path))
-            #expect(arch == "h16g")
+            #expect(arch == device)
             try fm.createDirectory(at: output, withIntermediateDirectories: true)
             try bytes.write(to: output.appendingPathComponent("main.hash"))
             try JSONValue.object(["sourceHash": .string(digest)]).jsonData().write(to: output.appendingPathComponent("metadata.json"))
@@ -74,14 +75,14 @@ struct PortableDecisionTests {
             if (scenario == "secondEntry" && aotRetries == 1) || scenario == "badReport" {
                 // A real child exercises exit status, report transport and native stdout noise together.
                 let helper = root.appendingPathComponent("fixture-child")
-                let report = scenario == "badReport" ? "truncated" : #"{"asset":"stage.h16g.aimodelc","function":"entry_a"}"#
+                let report = scenario == "badReport" ? "truncated" : #"{"asset":"stage.\#(device).aimodelc","function":"entry_a"}"#
                 try ("#!/bin/sh\nprintf 'native diagnostic\\n'\nprintf '%s' '" + report + "' > \"$3\"\nexit 75\n")
                     .write(to: helper, atomically: true, encoding: .utf8)
                 try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
                 try await PortableRecovery.child(["_portable-prepare-compiled", directory.path], executable: helper)
             }
             if scenario == "sameEntry" {
-                throw CompiledFunctionLoadFailure(asset: "stage.h16g.aimodelc", function: "entry_b")
+                throw CompiledFunctionLoadFailure(asset: "stage.\(device).aimodelc", function: "entry_b")
             }
             if scenario == "compiledRetryFails" { throw PortableDecision.invalid("compiled retry failed") }
         })
@@ -98,14 +99,14 @@ struct PortableDecisionTests {
                 if scenario == "nativeBroken" {
                     try fm.createDirectory(at: native, withIntermediateDirectories: false)
                 } else {
-                    try fm.copyItem(at: directory.appendingPathComponent("stage.h16g.aimodelc"), to: native)
+                    try fm.copyItem(at: directory.appendingPathComponent("stage.\(device).aimodelc"), to: native)
                 }
                 // A stale entry is what an earlier revision left under the same function name.
                 if (scenario == "nativeResource" && prepareCalls == 1) || scenario == "nativeResourcePersistent" || scenario == "fallbackMismatch" {
                     try Data([2]).write(to: native.appendingPathComponent("resources.bin"))
                 }
             } catch { throw PortableDecision.invalid(error.localizedDescription) }
-            if needsRecovery { throw CompiledFunctionLoadFailure(asset: "stage.h16g.aimodelc", function: "entry_b") }
+            if needsRecovery { throw CompiledFunctionLoadFailure(asset: "stage.\(device).aimodelc", function: "entry_b") }
         }
         let audit: PortableDecision.NativeAudit = { directory in
             #if canImport(CoreAI)
@@ -144,9 +145,9 @@ struct PortableDecisionTests {
                     }, compile: compiler, nativeAudit: audit, recovery: recovery, prepare: prepare)
             } else {
                 result = try await DecisionInstall.install(source, model: model, store: store,
-                    architecture: scenario == "wrongChip" ? "other" : "h16g", compile: compiler, nativeAudit: audit, recovery: recovery, prepare: prepare)
+                    architecture: device, compile: compiler, nativeAudit: audit, recovery: recovery, prepare: prepare)
             }
-            #expect(["remote", "local", "retry", "fallback", "fallbackRemote", "secondEntry", "nativeResource"].contains(scenario))
+            #expect(["remote", "local", "retry", "fallback", "fallbackRemote", "secondEntry", "nativeResource", "unverifiedChip"].contains(scenario))
             if scenario == "nativeResource" {
                 #expect(prepareCalls == 2)
                 #expect(fm.fileExists(atPath: cache.appendingPathComponent("other-key/marker").path))
@@ -186,7 +187,7 @@ struct PortableDecisionTests {
         } catch {
             let expected = ["sameEntry": "prepare_failed", "badReport": "prepare_failed", "sourceHash": "invalid_portable_bundle", "missingEntry": "invalid_portable_bundle",
                             "sourceLoadFails": "invalid_portable_bundle", "compiledRetryFails": "invalid_portable_bundle",
-                            "fallbackMismatch": "invalid_portable_bundle", "partial": "partial_ane_placement", "nativeResourcePersistent": "native_identity_failed", "nativeBroken": "native_identity_failed", "wrongChip": "incompatible_architecture"]
+                            "fallbackMismatch": "invalid_portable_bundle", "partial": "partial_ane_placement", "nativeResourcePersistent": "native_identity_failed", "nativeBroken": "native_identity_failed"]
             if scenario == "partial" { #expect(calls == 8) }
             if scenario == "missingEntry" { #expect(calls == 1) }
             #expect(error.reason == expected[scenario])

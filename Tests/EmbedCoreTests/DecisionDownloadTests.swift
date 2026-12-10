@@ -5,27 +5,27 @@ import Testing
 @testable import anerun
 
 struct DecisionDownloadTests {
-    /// Every decision model must install on both supported architectures, except the two that still await an
-    /// h16g check on an M4 with 32 GB (the test Mac has 16 GB).
-    @Test func everyDecisionModelCoversBothArchitectures() {
+    /// Every decision model is verified on both test architectures, except the two that still await an h16g check
+    /// on an M4 with 32 GB (the test Mac has 16 GB).
+    @Test func everyDecisionModelListsItsVerifiedArchitectures() {
         let awaitingLargeM4: Set<ModelID> = [.decision(.glide9B), .decision(.elephant1)]
-        for (model, sources) in DecisionDownload.pins {
+        for (model, pin) in DecisionDownload.pins {
             let expected: Set<String> = awaitingLargeM4.contains(model) ? ["h17d"] : ["h16g", "h17d"]
-            #expect(Set(sources.keys) == expected, "\(model.rawValue)")
+            #expect(pin.verified == expected, "\(model.rawValue)")
+            #expect(pin.source.manifestSHA256?.count == 64, "\(model.rawValue)")
         }
     }
 
-    @Test func sourceRequiresImmutableCommitOrQualifiedArchitecture() throws {
+    /// The pinned package serves every architecture; an unverified one is not refused before the self-test.
+    @Test func sourceIsThePinOrAnImmutableCommit() throws {
         let model = ModelID.decision(.valen4B)
-        let qualified = try DecisionDownload.source(model: model, architecture: "h16g", repo: nil, revision: nil)
-        #expect(qualified.manifestSHA256?.count == 64)
-        let error = #expect(throws: ServiceError.self) {
-            try DecisionDownload.source(model: model, architecture: "fixture-only", repo: nil, revision: nil)
-        }
-        #expect(error?.reason == "unpublished_model")
-        #expect(error?.hint?.contains("--from DIR") == true)
+        let pinned = try DecisionDownload.source(model: model, repo: nil, revision: nil)
+        #expect(pinned.manifestSHA256 == DecisionDownload.pins[model]?.source.manifestSHA256)
         #expect(throws: ServiceError.self) {
-            try DecisionDownload.source(model: model, architecture: "fixture-only", repo: "test/fixture", revision: "main")
+            try DecisionDownload.source(model: model, repo: "test/fixture", revision: "main")
+        }
+        #expect(throws: ServiceError.self) {
+            try DecisionDownload.source(model: model, repo: "test/fixture", revision: nil)
         }
     }
 
@@ -46,7 +46,7 @@ struct DecisionDownloadTests {
                                         ["path": .string(path), "size": .int(data.count), "sha256": .string(SHA256Hasher.hex(data))]
                                     })]
         let bytes = inventory.jsonData()
-        var source = try DecisionDownload.source(model: model, architecture: "test-chip", repo: "test/fixture",
+        var source = try DecisionDownload.source(model: model, repo: "test/fixture",
                                                  revision: String(repeating: "a", count: 40))
         source.manifestSHA256 = outcome == "pin" ? String(repeating: "0", count: 64) : SHA256Hasher.hex(bytes)
         var requests: [String] = []
