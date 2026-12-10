@@ -25,6 +25,10 @@ PROFILES = {
     "elephant-1": ("baselabs/elephant-1", "b3f8a93462fb1051a9de031e94a7ff380e254072", "MIT"),
 }
 
+# Profiles exported with row-sum norms, one memory read per recurrence tile and one scan per
+# attention block. Other profiles keep the graphs of their published packages until re-verified.
+FAST = ("valen-0.8b",)
+
 # Profiles exported with power-of-two operand scaling and the Schur block solve.
 GUARDED = ("valen-0.8b", "valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b")
 
@@ -124,9 +128,10 @@ def export(profile, checkpoint, output, tiers):
         subnormal_guard=guarded,
         # GLiDE-9B's late MLP outputs reach ~110; x256 would leave 2.3x FP16 headroom.
         guard_down_scale=4.0 if profile == "glide-9b" else 8.0,
+        fast_graph=profile in FAST,
     )
     cfg = backbone.cfg
-    ranges = stage_ranges(cfg, pair_before_attention=profile == "elephant-1")
+    ranges = stage_ranges(cfg, pair_before_attention=profile == "elephant-1", whole_blocks=profile in FAST)
     loop = None
     if profile.startswith("glide-"):
         loop = json.loads((checkpoint / "decision_config.json").read_text()).get("midloop")

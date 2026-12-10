@@ -267,8 +267,11 @@ struct Manifest: Decodable {
         visionAsset != nil, visionFractions == "vision-fractions.fp16",
         rotaryTables == ["text": "text-rotary.fp16", "vision": "vision-rotary.fp16"],
         rounding == nil, residualBlend == nil, embeddingUnscale == nil,
-        stageKinds == Array(repeating: ["linear", "linear", "linear", "attention"], count: expectedGroups).flatMap({ $0 }),
-        execution.map(\.stages) == Array(0..<expectedStages).map({ [$0] }), execution.allSatisfy({ $0.passes == 1 }),
+        stageKinds == Array(repeating: ["linear", "linear", "linear", "attention"], count: expectedGroups).flatMap({ $0 })
+          && execution.map(\.stages) == Array(0..<expectedStages).map({ [$0] })
+          || stageKinds == Array(repeating: "attention", count: expectedGroups)
+          && execution.map(\.stages) == Array(0..<expectedGroups).map({ [$0] }),
+        execution.allSatisfy({ $0.passes == 1 }),
         expected.allSatisfy({ $0.0?.functions.map(Self.logicalFunction) == [$0.1] }),
         let lookup = embeddingLookup, lookup.bankSize == 4096, lookup.laneWidth == 16,
         lookup.vocabSize == 248320, lookup.assets.count == 61,

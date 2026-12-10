@@ -57,8 +57,10 @@ class TextStageTest(unittest.TestCase):
         x[:, 17, :, 1] = -65504
         x[..., 2] = 0.0002
         expected = x.float() * torch.rsqrt(x.float().square().mean(1, keepdim=True) + 1e-6)
-        actual = BoundedRMSNorm(4096, 1e-6).half()(x)
-        torch.testing.assert_close(actual.float(), expected, rtol=0.003, atol=1e-6)
+        for row_sum in (False, True):
+            with self.subTest(row_sum=row_sum):
+                actual = BoundedRMSNorm(4096, 1e-6, row_sum=row_sum).half()(x)
+                torch.testing.assert_close(actual.float(), expected, rtol=0.003, atol=1e-6)
 
     def test_weighted_head_norm_with_scaled_epsilon(self):
         # Each (head, token) owns a reduction, including at state boundaries.
@@ -68,12 +70,14 @@ class TextStageTest(unittest.TestCase):
         rows[:, :, 0] = 0
         rows[:, :, 1] *= 0.0005
         rows[:, :, 2] *= 1000
-        module = BoundedRMSNorm(dim, 1e-6 / dim, axis=-1, input_scale=2).half()
-        module.weight.copy_(torch.linspace(-1, 1, dim))
-        gold = torch.nn.functional.rms_norm(
-            rows.double(), (dim,), module.weight.double(), eps=4e-6 / dim)
-        exported = torch.export.export(module, (rows,)).module()
-        torch.testing.assert_close(exported(rows).double(), gold, rtol=0.003, atol=0.0005)
+        for row_sum in (False, True):
+            with self.subTest(row_sum=row_sum):
+                module = BoundedRMSNorm(dim, 1e-6 / dim, axis=-1, input_scale=2, row_sum=row_sum).half()
+                module.weight.copy_(torch.linspace(-1, 1, dim))
+                gold = torch.nn.functional.rms_norm(
+                    rows.double(), (dim,), module.weight.double(), eps=4e-6 / dim)
+                exported = torch.export.export(module, (rows,)).module()
+                torch.testing.assert_close(exported(rows).double(), gold, rtol=0.003, atol=0.0005)
 
     @torch.inference_mode()
     def test_guarded_scan_has_no_pointwise_chain_on_tile_end_rows(self):
@@ -82,10 +86,18 @@ class TextStageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, torch.random.fork_rng(devices=[]):
             torch.manual_seed(314)
             tiny_checkpoint(tmp)
-            scan = ScanStage(load_weights(tmp, scaled_recurrence=True, subnormal_guard=True), 0, 0)
-            inputs = (torch.zeros(1, 64, 1, CHUNK, dtype=torch.float16),
-                      torch.zeros(1, scan.channels, 1, CHUNK, dtype=torch.float16))
-            graph = torch.export.export(scan, inputs).graph
+            graphs = {}
+            for fast in (False, True):
+                scan = ScanStage(load_weights(tmp, scaled_recurrence=True, subnormal_guard=True,
+                                              fast_graph=fast), 0, 0)
+                inputs = (torch.zeros(1, 64, 1, CHUNK, dtype=torch.float16),
+                          torch.zeros(1, scan.channels, 1, CHUNK, dtype=torch.float16))
+                graphs[fast] = torch.export.export(scan, inputs).graph
+        for fast, graph in graphs.items():
+            with self.subTest(fast_graph=fast):
+                self.check_guarded_scan_graph(graph, fast)
+
+    def check_guarded_scan_graph(self, graph, fast):
         ops = {torch.ops.aten.exp.default, torch.ops.aten.clamp.default,
                torch.ops.aten.clamp_min.default, torch.ops.aten.clamp_max.default}
         sliced = [n.name for n in graph.nodes if n.target in ops and n.meta["val"].shape[-2:] == (1, 1)]
@@ -97,6 +109,17 @@ class TextStageTest(unittest.TestCase):
                      and any(shape(a)[-2:] == (1, 1) for a in n.args)
                      and any(shape(a)[-2:] == (16, 16) for a in n.args)]
         self.assertEqual(broadcast, [])
+        if not fast:
+            return
+        # Norms must not reduce each row with its own [1,C,1,D]@[1,C,D,1] batch.
+        per_row_dots = [n.name for n in graph.nodes if n.target == torch.ops.aten.matmul.default
+                        and shape(n.args[0])[-2:-1] == (1,) and shape(n.args[1])[-1:] == (1,)
+                        and shape(n.args[0])[1:2] > (1,)]
+        self.assertEqual(per_row_dots, [])
+        # incoming and q*prefix share one [1,H,2T,K]@memory read per tile.
+        reads = [n.name for n in graph.nodes if n.target == torch.ops.aten.matmul.default
+                 and shape(n.args[1])[-2:] == (16, 16) and shape(n.args[0])[-2:] == (32, 16)]
+        self.assertEqual(len(reads), CHUNK // 16)
 
     @torch.inference_mode()
     def test_cached_chunks(self):
@@ -115,11 +138,13 @@ class TextStageTest(unittest.TestCase):
                     (torch.float32, True, False, True, 2e-5), (torch.float16, True, False, True, 0.012),
                     (torch.float32, True, True, False, 2e-5), (torch.float16, True, True, False, 0.012),
                     (torch.float32, True, True, True, 2e-5), (torch.float16, True, True, True, 0.012)]:
-                with self.subTest(dtype=dtype, scaled=scaled, valen=valen, guard=guard):
+              for fast in ((False, True) if guard else (False,)):
+                with self.subTest(dtype=dtype, scaled=scaled, valen=valen, guard=guard, fast=fast):
                     backbone = load_weights(tmp, dtype=dtype, scaled_recurrence=scaled,
-                                            valen_recurrence=valen, subnormal_guard=guard)
+                                            valen_recurrence=valen, subnormal_guard=guard, fast_graph=fast)
                     self.assertEqual(stage_ranges(backbone.cfg), [(0, 0), (1, 1)])
                     self.assertEqual(stage_ranges(backbone.cfg, pair_before_attention=True), [(0, 1)])
+                    self.assertEqual(stage_ranges(backbone.cfg, whole_blocks=True), [(0, 1)])
                     scan = ScanStage(backbone, 0, 0)
                     if guard:
                         # The Schur masks partition the strictly lower triangle.

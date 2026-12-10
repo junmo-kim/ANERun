@@ -48,7 +48,8 @@ class BaseExportTests(unittest.TestCase):
                     load.assert_called_with(source, scaled_recurrence=True,
                                             valen_recurrence=profile == "valen-4b",
                                             subnormal_guard=profile in ("valen-0.8b", "valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b"),
-                                            guard_down_scale=4.0 if profile == "glide-9b" else 8.0)
+                                            guard_down_scale=4.0 if profile == "glide-9b" else 8.0,
+                                            fast_graph=profile == "valen-0.8b")
 
     def test_glide_midloop_includes_linear_tail(self):
         ranges = [(0, 3), (4, 7), (8, 11), (12, 15), (16, 17),

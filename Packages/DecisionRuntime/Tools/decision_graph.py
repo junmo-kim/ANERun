@@ -74,6 +74,8 @@ class Backbone:
     subnormal_guard: bool = False
     # Input scale of the guarded MLP down projections (weights stay x32).
     guard_down_scale: float = 8.0
+    # Row-sum RMS norms and one memory read per recurrence tile (Valen-0.8B).
+    fast_graph: bool = False
 
     def weight(self, name, shape, *, offset=0):
         tensor = self.reader.get_tensor(self.prefix + name)
@@ -85,7 +87,7 @@ class Backbone:
 
 
 def load_weights(path, *, dtype=torch.float16, scaled_recurrence=False, valen_recurrence=False,
-                 subnormal_guard=False, guard_down_scale=8.0):
+                 subnormal_guard=False, guard_down_scale=8.0, fast_graph=False):
     path = Path(path)
     root = json.loads((path / "config.json").read_text())
     t = root.get("text_config", root)
@@ -115,14 +117,17 @@ def load_weights(path, *, dtype=torch.float16, scaled_recurrence=False, valen_re
             or len(cfg.layer_types) != t["num_hidden_layers"] or cfg.layer_types[-1] != "full_attention"):
         raise ValueError("Unsupported Qwen3.5 text dimensions or layer order")
     return Backbone(cfg, reader, prefix, dtype, scaled_recurrence, valen_recurrence, subnormal_guard,
-                    guard_down_scale)
+                    guard_down_scale, fast_graph)
 
 
-def stage_ranges(cfg, *, pair_before_attention=False):
-    """Limit recurrent scans to one layer per physical Core AI source asset."""
+def stage_ranges(cfg, *, pair_before_attention=False, whole_blocks=False):
+    """Limit recurrent scans to one layer per physical Core AI source asset, or with `whole_blocks`
+    run every linear layer up to the next full-attention query in one scan."""
     ranges = []
     start = 0
     for i, kind in enumerate(cfg.layer_types):
+        if whole_blocks and kind == "linear_attention" and i + 1 < len(cfg.layer_types):
+            continue
         if (pair_before_attention and kind == "linear_attention"
                 and cfg.layer_types[i + 1:i + 2] == ("full_attention",)):
             continue
@@ -182,7 +187,8 @@ class ScaledPointwise(nn.Module):
 
 
 def norm(bb, name, dim, axis, *, offset=1, input_scale=1.0):
-    layer = BoundedRMSNorm(dim, bb.cfg.eps, axis, input_scale=input_scale)
+    layer = BoundedRMSNorm(dim, bb.cfg.eps, axis, input_scale=input_scale, row_sum=bb.fast_graph,
+                           dtype=bb.dtype if bb.fast_graph else None)
     layer.weight = nn.Parameter(bb.weight(name + ".weight", (dim,), offset=offset), requires_grad=False)
     return layer
 
@@ -272,7 +278,8 @@ class DeltaLayer(nn.Module):
         self.out = projection(bb, p + "out_proj", c.value_heads * c.value_dim, c.hidden)
         # L2 normalization is RMS normalization scaled by 1/sqrt(D):
         # sum(x^2) + eps = D * (mean(x^2) + eps/D).
-        self.unit_norm = BoundedRMSNorm(c.key_dim, 1e-6 / c.key_dim, axis=3)
+        self.unit_norm = BoundedRMSNorm(c.key_dim, 1e-6 / c.key_dim, axis=3, row_sum=bb.fast_graph,
+                                        dtype=bb.dtype if bb.fast_graph else None)
         self.unit_norm.weight = nn.Parameter(torch.full((c.key_dim,), c.key_dim ** -0.5,
                                                         dtype=bb.dtype), requires_grad=False)
         self.scaled_recurrence = bb.scaled_recurrence
@@ -289,6 +296,7 @@ class DeltaLayer(nn.Module):
         self.register_buffer("lower", torch.ones_like(eye).tril())
         self.register_buffer("strict_lower", self.lower - eye)
         self.subnormal_guard = bb.subnormal_guard
+        self.fused_memory = bb.fast_graph
         if self.subnormal_guard:
             row, col = torch.arange(TILE)[:, None], torch.arange(TILE)[None, :]
             # Strictly lower entries inside 2x2 diagonal blocks, then the
@@ -366,8 +374,11 @@ class DeltaLayer(nn.Module):
             solve = solve + ((lower_left * 16.0) @ (solve * 16.0)) * (1.0 / 256.0)
         prefix = log_prefix.exp()
         innovations = ((solve * 8.0) @ (beta * v)) * (1.0 / 8.0)
-        incoming = ((solve * 16.0) @ (weighted_k * prefix * 16.0)) * (1.0 / 256.0)
         q_scale = self.cfg.key_dim ** -0.5
+        if self.fused_memory:
+            return self.fused_guarded_tail(q, k, solve, weighted_k, prefix, innovations, decay,
+                                           log_prefix, lp64, q_scale, memory)
+        incoming = ((solve * 16.0) @ (weighted_k * prefix * 16.0)) * (1.0 / 256.0)
         scores = (((q * 16.0) @ (k.transpose(2, 3) * 16.0)) * (q_scale / 256.0)) * decay
         end_keys = (k * decay[:, :, -1:, :].transpose(2, 3)).transpose(2, 3)
         # Branchless split lp = lp_fast + lp_slow at -0.125 so
@@ -396,6 +407,37 @@ class DeltaLayer(nn.Module):
             decayed = e_fast[sl] * memory
             memory = decayed + ((expm1_s64[sl] * decayed) * (1.0 / 64.0) + ((end_keys[sl] * 8.0) @ update) * (1.0 / 8.0))
         return torch.cat(outputs, dim=2), memory
+
+    def decay_factors(self, log_prefix, lp64):
+        lp_s = log_prefix.clamp_min(-0.125)
+        e_fast = (log_prefix + 0.125).clamp_max(0.0).exp()[:, :, -1:, :].expand(-1, -1, 1, self.cfg.value_dim)
+        expm1_s64 = (lp64.clamp_min(-8.0) * (
+            1.0 + lp_s * (0.5 + lp_s * ((1.0 / 6.0) + lp_s * ((1.0 / 24.0) + lp_s * (1.0 / 120.0))))
+        ))[:, :, -1:, :].expand(-1, -1, 1, self.cfg.value_dim)
+        return e_fast, expm1_s64
+
+    def fused_guarded_tail(self, q, k, solve, weighted_k, prefix, innovations, decay, log_prefix, lp64,
+                           q_scale, memory):
+        """`guarded_delta`'s tile loop with one read of the memory tile per step.
+
+        incoming and q*prefix are concatenated so `[1,H,2T,K] @ memory` serves both,
+        and the tile-invariant operand scales are applied once outside the loop.
+        """
+        incoming8 = ((solve * 16.0) @ (weighted_k * prefix * 16.0)) * (1.0 / 32.0)
+        iq8 = torch.cat((incoming8, (q * 8.0) * prefix), dim=2)
+        scores8 = (((q * 16.0) @ (k.transpose(2, 3) * 16.0)) * (q_scale / 32.0)) * decay
+        end_keys8 = (k * decay[:, :, -1:, :].transpose(2, 3)).transpose(2, 3) * 8.0
+        e_fast, expm1_s64 = self.decay_factors(log_prefix, lp64)
+        q_outs, s_outs = [], []
+        for i in range(CHUNK // TILE):
+            sl = slice(i, i + 1)
+            inc_mem, q_mem = (iq8[sl] @ memory).split(TILE, dim=2)
+            update = innovations[sl] - inc_mem * (1.0 / 8.0)
+            q_outs.append(q_mem)
+            s_outs.append(scores8[sl] @ update)
+            decayed = e_fast[sl] * memory
+            memory = decayed + ((expm1_s64[sl] * decayed) * (1.0 / 64.0) + (end_keys8[sl] @ update) * (1.0 / 8.0))
+        return torch.cat(q_outs, dim=2) * (q_scale / 8.0) + torch.cat(s_outs, dim=2) * (1.0 / 8.0), memory
 
     @staticmethod
     def unpack(state, shape):
