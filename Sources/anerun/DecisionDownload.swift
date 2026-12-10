@@ -22,6 +22,14 @@ enum DecisionDownload {
                 repository: "junmo-k/valen-2b-ane", revision: "c069808adf56b260d76fd91cc878a5c6f0eada18",
                 manifestSHA256: "f143b1e5a2c61ca51c5a94b89818f79f70c5d93e7a2e7845cf188375d4172734"),
         ],
+        .decision(.valen08B): [
+            "h16g": ModelSource(
+                repository: "junmo-k/valen-0.8b-ane", revision: "a1f96736af5d61342a0a0554c2b91960e748683c",
+                manifestSHA256: "2fc83dc4039f94a8fcd12365575f137b547216311107d8f071f6c247d9e97463"),
+            "h17d": ModelSource(
+                repository: "junmo-k/valen-0.8b-ane", revision: "a1f96736af5d61342a0a0554c2b91960e748683c",
+                manifestSHA256: "2fc83dc4039f94a8fcd12365575f137b547216311107d8f071f6c247d9e97463"),
+        ],
         .decision(.glide08B): [
             "h16g": ModelSource(
                 repository: "junmo-k/glide-0.8b-ane", revision: "3f557a34efb1e89545dd9e16d42cdd9e23b0d247",

@@ -101,8 +101,8 @@ public enum ModelID: RawRepresentable, CaseIterable, Hashable, Sendable {
 
     public static var catalog: String {
         """
-        On macOS 27, valen-4b and valen-2b are Apache-2.0 and suit corporate use.
-        valen-2b, valen-4b, glide-0.8b and glide-2b have pinned downloads for h16g (M4) and h17d (M5 Ultra); elephant-1 and glide-9b for h17d.
+        On macOS 27, valen-4b, valen-2b and valen-0.8b are Apache-2.0 and suit corporate use.
+        valen-0.8b, valen-2b, valen-4b, glide-0.8b and glide-2b have pinned downloads for h16g (M4) and h17d (M5 Ultra); elephant-1 and glide-9b for h17d.
         Use --from DIR for a matching local decision bundle.
         embeddinggemma-2 downloads about 1 GB. First install took about 4–5 minutes on M4.
         pplx-embed-v1-0.6b downloads about 2.4 GB. The first local install at 2,048 tokens took about 1.5 minutes on M4.

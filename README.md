@@ -23,6 +23,7 @@ Install the model that fits your task. Each command downloads a pinned source pa
 |---|---|---:|---|---|
 | [Valen-4B](https://huggingface.co/junmo-k/valen-4b-ane) | Text, structured state, optional image | 9.75 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
 | [Valen-2B](https://huggingface.co/junmo-k/valen-2b-ane) | Text, structured state, optional image | 4.7 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
+| [Valen-0.8B](https://huggingface.co/junmo-k/valen-0.8b-ane) | Text, structured state, optional image | 1.91 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
 | [Elephant-1](https://huggingface.co/junmo-k/elephant-1-ane) | Text, structured state, optional image | 18.84 GB | M5 Ultra Mac Studio (h17d) | MIT; Qwen base terms included |
 | [GLiDE-0.8B](https://huggingface.co/junmo-k/glide-0.8b-ane) | Text and structured state | 1.51 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
 | [GLiDE-2B](https://huggingface.co/junmo-k/glide-2b-ane) | Text and structured state | 3.5 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
@@ -38,6 +39,8 @@ anerun serve --model elephant-1 --port 8391
 ```
 
 On a 16 GiB M4 Mac mini, select Valen explicitly with `anerun models install --model valen-4b` and `anerun serve --model valen-4b --port 8391`. With v0.3.6, a warm server answered 44 short English and Korean inputs in 446 ms on the M4 and 280 ms on the Mac Studio (median), and 8 inputs of 622–3,105 tokens in 7.1 s and 3.3 s. Keeping the model loaded saves first-request time and consumes accelerator memory between requests. [Installation, memory and parity measurements](docs/PERFORMANCE.md#valen-4b-on-apple-m4)
+
+Valen-0.8B is the smallest and fastest decision model: `anerun models install --model valen-0.8b`. On the same 52 inputs it gave the original model's answer on all of them with candidate probabilities within 0.0059, the same on both Macs. A warm server answered short inputs in 62 ms on the M4 and 42 ms on the Mac Studio, inputs of 622–3,105 tokens in 0.66 s and 0.46 s, and a 256 × 256 image in 114 ms and 85 ms. Its export computes RMS norms with one shared reduction instead of one per row and runs each block of three linear-attention layers and the next attention query as one Neural Engine call, which more than halved its latency; the other packages still use the earlier graphs.
 
 Valen-2B is the smaller Apache-2.0 Valen: `anerun models install --model valen-2b`. On the 44 short and 8 long English and Korean test inputs used below, compared with the original model in FP32, it gave the same answer on 51 of 52 (the other is a near tie in the original) with candidate probabilities within 0.0046, and the same differences on both Macs. A warm server answered short inputs in 164 ms on the M4 and 109 ms on the Mac Studio, and a 256 × 256 image in 330 ms and 235 ms. Valen-4B matched all 52 answers on both Macs with probabilities within 0.0048, and answered short inputs in 446 ms and 280 ms.
 
