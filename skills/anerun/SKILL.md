@@ -40,8 +40,8 @@ Output is YAML by default. Add
 
 - For EmbeddingGemma 2 retrieval use `--prompt query` or `--prompt document` (or `input_type` over
   HTTP/MCP). pplx embeds the supplied text as-is.
-- All three models default to 2,048 tokens. Set `--max-tokens` up to 8,192 for EmbeddingGemma 2 or
-  32,768 for pplx and Qwen. Overlong text is truncated by default. Use `--no-truncate` with `embed` or
+- All four models default to 2,048 tokens. Set `--max-tokens` up to 8,192 for EmbeddingGemma 2,
+  32,768 for pplx and Qwen, or 131,072 for mistral-multimodal-embed. Overlong text is truncated by default. Use `--no-truncate` with `embed` or
   `similarity`, or pass `"truncate": false` in HTTP/MCP JSON arguments to reject it with
   `context_length_exceeded`. CLI and MCP embeddings mark clipped rows with `"truncated": true`.
   Similarity reports clipped operand indices in `truncated_indices` (0 for the first, 1 for the second).
