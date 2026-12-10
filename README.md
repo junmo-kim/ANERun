@@ -5,7 +5,7 @@
 ANERun runs embedding and decision models locally on the Apple Neural Engine, from one Swift executable, `anerun`.
 
 - **Embeddings** turn text, images and videos into vectors for search and retrieval. Four models, macOS 15 and later, served as an OpenAI-compatible `/v1/embeddings` API, over MCP or from the command line.
-- **Decisions** answer structured questions about a situation (pick an option, say yes or no, rate on a scale) with the probability of every answer. Seven models, macOS 27 on a base M4 or an M5 Ultra, served as `/v1/decisions` or from the command line.
+- **Decisions** answer structured questions about a situation (pick an option, say yes or no, rate on a scale) with the probability of every answer. Seven models, macOS 27, served as `/v1/decisions` or from the command line.
 
 The models run on the Neural Engine and the CPU, never the GPU, and nothing leaves the Mac. Each model is a pinned package that `anerun` downloads, compiles for your Neural Engine and checks before it serves.
 
@@ -41,7 +41,7 @@ anerun --version
 
 The release binary is ad-hoc signed. A tarball downloaded with a browser carries a quarantine attribute; clear it with `xattr -d com.apple.quarantine anerun` (Homebrew and curl do not set it).
 
-Decision models need more: macOS 27, a base M4 or an M5 Ultra (other chips use Neural Engine architectures the packages are not verified on), and Xcode 27 with the Metal Toolchain, which compile the packages on your Mac. A binary built with an older Xcode lacks Core AI: it serves embeddings, and decision commands fail with `coreai_unavailable`.
+Decision models need more: macOS 27, and Xcode 27 with the Metal Toolchain, which compile the packages on your Mac. Each package checks its answers when it installs; the base M4 and the M5 Ultra are verified, and other Apple silicon is accepted when the check passes ([details](#decision-models)). A binary built with an older Xcode lacks Core AI: it serves embeddings, and decision commands fail with `coreai_unavailable`.
 
 ## Quick start
 
@@ -120,7 +120,9 @@ There are two separate costs: **running the model** on your Mac and **storing it
 
 Allow disk space beyond the download for the compiled assets and the Core AI cache.
 
-A decision package installs only on the Neural Engine architecture it was verified on: `h16g` is the base M4 and `h17d` the M5 Ultra. M4 Pro and M4 Max, the M5, M5 Pro and M5 Max, and M1 to M3 use other architectures and are not supported yet. GLiDE-9B and Elephant-1 are not yet verified on `h16g`: their packages (15.9 GB and 18.8 GB) need an M4 with 32 GB, and the test Mac has 16 GB. Embedding models use Core ML and are not tied to an architecture; they were measured on the M4, M5 Max and M5 Ultra.
+A decision package is compiled for your Neural Engine when it installs, and then answers a few test requests that together run every compiled function, including a long input and, for Valen, an image. Their probabilities are compared with the original model run in FP32 on the CPU and with the answers on the verified architectures: `h16g` is the base M4 and `h17d` the M5 Ultra, which give identical answers. The result is `matches_verified` when the answers are the same as on those Macs, and `within_reference` when they differ from them but every answer matches the original and no probability differs from it by more than 0.01. Anything else stops the install with `selftest_failed`, and the previous revision stays active. `anerun models verify --model ID` runs the same check again.
+
+Other Apple silicon (M4 Pro and M4 Max, the M5, M5 Pro and M5 Max, M1 to M3) has not been tried yet. When you install a decision model on one, `anerun` prints a link to a prefilled [chip report](https://github.com/junmo-kim/ANERun/issues/new?template=chip-report.yml); opening it sends nothing until you submit it, and a report lets us list the chip. GLiDE-9B and Elephant-1 are not yet verified on `h16g`: their packages (15.9 GB and 18.8 GB) need an M4 with 32 GB, and the test Mac has 16 GB. Embedding models use Core ML and are not tied to an architecture; they were measured on the M4, M5 Max and M5 Ultra.
 
 Each Valen and GLiDE package was compared with its original checkpoint run in FP32 on the CPU through the publisher's code: 44 short English and Korean inputs (choice and yes/no questions), 8 inputs of 622–3,105 tokens and, for Valen, one 256 × 256 image. Both Macs gave the same differences. The table gives warm median latency on the M4 Mac mini and the M5 Ultra Mac Studio, and the largest difference in a candidate probability over the text inputs.
 
@@ -251,7 +253,7 @@ There is no authentication or TLS. To serve other machines, keep `--host 127.0.0
 
 ## Managing models
 
-`anerun models install --model ID` downloads a pinned package, verifies its files, compiles it on your Mac and warms it. Add `--from DIR` for a locally converted package, or give both `--repo OWNER/NAME` and `--revision` with a full 40-character commit SHA to override the source. `anerun models verify --model ID` checks the files and compiled state of an installed model, and `anerun doctor --model ID` reports whether an embedding model is ready to serve.
+`anerun models install --model ID` downloads a pinned package, verifies its files, compiles it on your Mac and warms it. Add `--from DIR` for a locally converted package, or give both `--repo OWNER/NAME` and `--revision` with a full 40-character commit SHA to override the source. `anerun models verify --model ID` checks the files and compiled state of an installed model (and runs a decision model's self-test), and `anerun doctor --model ID` reports whether an embedding model is ready to serve.
 
 Installs for the same model share a lock. Each model has its own active revision, and the installer switches it atomically after verification and warmup. `anerun models path --model ID` shows the selected package. `anerun models warm --model ID` prepares it after a change to the package path, macOS build, executable or context limit. An embedding server also warms and self-tests before it reports ready.
 
@@ -310,7 +312,7 @@ Decision model accuracy is in the [decision model table](#decision-models). The 
 
 ## How it works
 
-Each model ships as a portable source package: Core ML for embeddings, Core AI graphs for decisions. `anerun` compiles the package on your Mac for its Neural Engine and warms it at its installed path; a new executable, package path or macOS build can trigger compilation again. The Neural Engine runs fixed-shape graphs, so each model has one function per input size and packs short inputs together. Its compiler can return wrong numbers without an error, so every embedding function is checked against golden outputs when it loads and a decision package's placement is verified at install. [Embedding models in detail](docs/EMBEDDINGS.md) describes the graphs, the self-test and known pitfalls; the [DecisionRuntime package](Packages/DecisionRuntime/README.md) covers decision packages.
+Each model ships as a portable source package: Core ML for embeddings, Core AI graphs for decisions. `anerun` compiles the package on your Mac for its Neural Engine and warms it at its installed path; a new executable, package path or macOS build can trigger compilation again. The Neural Engine runs fixed-shape graphs, so each model has one function per input size and packs short inputs together. Its compiler can return wrong numbers without an error, so every embedding function is checked against golden outputs when it loads, and a decision package's answers are checked against reference answers when it installs. [Embedding models in detail](docs/EMBEDDINGS.md) describes the graphs, the self-test and known pitfalls; the [DecisionRuntime package](Packages/DecisionRuntime/README.md) covers decision packages.
 
 ## Build and test
 
