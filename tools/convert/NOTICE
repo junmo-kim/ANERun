@@ -15,5 +15,6 @@ Files and their origin:
   position_embeddings.f16                     first 1024 learned patch positions on each axis, converted to fp16
 
 Modifications relative to the original model: re-expression of the text and vision encoders as Core ML functions
-(fixed-length buckets, per-layer long-context functions), fp16 weights and activations, numerically
-neutral rewrites listed in the model card. No weights were retrained or altered beyond fp16 rounding.
+(fixed-length functions sharing one copy of the weights: full attention up to 1,280 tokens, windowed attention
+up to 8,192 tokens), fp16 weights and activations, numerically neutral rewrites listed in the model card.
+No weights were retrained or altered beyond fp16 rounding.
