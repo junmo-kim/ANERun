@@ -1,4 +1,4 @@
-"""Score four Elephant regression requests with the standard Transformers Qwen3.5 model."""
+"""Score the Elephant regression requests with the standard Transformers Qwen3.5 model."""
 import argparse
 import base64
 import json
@@ -89,6 +89,9 @@ def main():
     parser.add_argument("image", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--tokens-only", action="store_true")
+    parser.add_argument("--dtype", choices=["bfloat16", "float32"], default="bfloat16",
+                        help="float32 gives the reference that the decision self-test compares with")
+    parser.add_argument("--extra", type=Path, help="JSON object of further text-only requests, keyed by case ID")
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
     processor = AutoProcessor.from_pretrained(args.checkpoint, local_files_only=True, trust_remote_code=False)
@@ -96,12 +99,18 @@ def main():
     if not args.tokens_only:
         model, info = Qwen3_5ForConditionalGeneration.from_pretrained(
             args.checkpoint, local_files_only=True, use_safetensors=True, output_loading_info=True,
-            dtype=torch.bfloat16, attn_implementation="sdpa")
+            dtype=getattr(torch, args.dtype), attn_implementation="sdpa")
         if info["missing_keys"] or info.get("mismatched_keys"):
             raise ValueError(f"Incomplete checkpoint: {info}")
         model.eval()
     layouts = []
-    for key, request in requests(args.image).items():
+    cases = requests(args.image)
+    if args.extra:
+        extra = json.loads(args.extra.read_text())
+        if any("image" in request for request in extra.values()) or set(extra) & set(cases):
+            raise ValueError("extra requests must be text-only and use new case IDs")
+        cases.update(extra)
+    for key, request in cases.items():
         (args.output / f"{key}.json").write_text(json.dumps(request, ensure_ascii=False))
         answers = {}
         for question in request["questions"]:

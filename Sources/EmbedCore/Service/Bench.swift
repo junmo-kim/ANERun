@@ -420,7 +420,7 @@ public enum Bench {
         return (value * scale).rounded() / scale
     }
 
-    static var chipName: String {
+    public static var chipName: String {
         var size = 0
         sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
         var buffer = [UInt8](repeating: 0, count: max(size, 1))

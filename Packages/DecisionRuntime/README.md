@@ -74,6 +74,18 @@ DECISION_TEST_BUNDLE="$BUNDLE" DECISION_TEST_MODEL=valen-4b swift test -c releas
 swift run -c release decision-bench golden "$BUNDLE" Tests/DecisionRuntimeTests/Fixtures/goldens.json valen-4b
 ```
 
+### Install-time self-test data
+
+`anerun models install` and `anerun models verify` compare a few answers of each published package with `Sources/anerun/DecisionGoldens.swift`. `Tools/selftest_golden.py` builds that file. `requests` turns evaluation cases into request bodies, `collect` sends them twice to `anerun serve` for an installed package and records every answer, `build` joins them with the FP32 CPU references of the original checkpoint and refuses answers that differ from the reference by more than 0.01 or between the verified architectures, and `swift` writes the source file. Rebuild the data whenever a pin changes; a test checks that every entry names a pinned manifest. The Elephant-1 reference comes from `Tools/elephant/reference.py --dtype float32 --extra REQUESTS.json`.
+
+```sh
+python3 Tools/selftest_golden.py requests --cases CASES.json --ids ID,ID --out requests.json
+python3 Tools/selftest_golden.py collect --anerun anerun --model valen-2b --requests requests.json --out h16g.jsonl
+python3 Tools/selftest_golden.py build --model valen-2b --manifest SHA256 --requests requests.json \
+  --reference reference.jsonl --device h16g=h16g.jsonl --device h17d=h17d.jsonl --out valen-2b.json
+python3 Tools/selftest_golden.py swift *.json --out ../../Sources/anerun/DecisionGoldens.swift
+```
+
 The executable emits epoch timestamps around each `decide` call. `Tools/measure.py` accepts the executable, bundle path, fixture directory, model name and output file. It measures loopback HTTP send through response JSON parsing with a persistent Swift worker. Each case runs five unload/reload cycles with two additional warm requests per cycle. ANE wired tags cover the entire machine. The HTTP shim is a benchmark fixture.
 
 ## Optional experimental text checkpoints

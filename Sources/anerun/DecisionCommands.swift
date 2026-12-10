@@ -36,6 +36,8 @@ enum DecisionCommands {
             case "models install":
                 let store = ModelStore(dataDirectory: config.dataDirectory, model: model)
                 let target: URL
+                let selfTest = SelfTestRecord()
+                let prepareForInstall = { (directory: URL) async throws in try await Self.prepareForInstall(directory, record: selfTest) }
                 if let from = arguments.value("from") {
                     guard !from.isEmpty, arguments.value("repo") == nil, arguments.value("revision") == nil else {
                         throw .badRequest("invalid_model_source", "supply --from DIR without --repo or --revision")
@@ -49,9 +51,16 @@ enum DecisionCommands {
                     target = try await DecisionDownload.install(source, model: model, architecture: architecture, store: store,
                                                                 fetch: ModelDownloader(source: source).fetch, prepare: prepareForInstall)
                 }
-                Output.data(["model": .string(model.rawValue), "model_dir": .string(target.path), "prepared": true], format: format)
-            case "models verify", "models warm":
-                try await prepare(config.modelDirectory)
+                var row: JSONObject = ["model": .string(model.rawValue), "model_dir": .string(target.path), "prepared": true]
+                if let report = selfTest.report { row["selftest"] = report.json }
+                Output.data(.object(row), format: format)
+            case "models verify":
+                let engine = DecisionEngine(bundleURL: config.modelDirectory)
+                try await prepare(engine, config.modelDirectory)
+                let report = try await checked(DecisionSelfTest.run(config.modelDirectory, engine: engine))
+                Output.data(["model_dir": .string(config.modelDirectory.path), "prepared": true, "selftest": report.json], format: format)
+            case "models warm":
+                try await prepare(DecisionEngine(bundleURL: config.modelDirectory), config.modelDirectory)
                 Output.data(["model_dir": .string(config.modelDirectory.path), "prepared": true], format: format)
             case "serve":
                 if case let .decision(profile) = model, profile.isValen {
@@ -87,17 +96,57 @@ enum DecisionCommands {
     }
 
     #if canImport(CoreAI)
+    final class SelfTestRecord: @unchecked Sendable {
+        var report: DecisionSelfTest.Report?
+    }
+
+    /// Prepares the staged package and runs its self-test before the installer activates it.
     @available(macOS 27.0, *)
-    static func prepareForInstall(_ directory: URL) async throws {
-        do { try await DecisionEngine(bundleURL: directory).prepare() }
+    static func prepareForInstall(_ directory: URL, record: SelfTestRecord) async throws {
+        let engine = try await prepareCompiled(directory)
+        record.report = try await checked(DecisionSelfTest.run(directory, engine: engine))
+    }
+
+    /// Loads every compiled function once. A load failure is rethrown as is so that the installer can recover it.
+    @available(macOS 27.0, *)
+    @discardableResult
+    static func prepareCompiled(_ directory: URL) async throws -> DecisionEngine {
+        let engine = DecisionEngine(bundleURL: directory)
+        do { try await engine.prepare() }
         catch let failure as CompiledFunctionLoadFailure { throw failure }
         catch { throw ServiceError(.unavailable, "prepare_failed", "cannot prepare \(directory.path): \(error)") }
+        return engine
     }
 
     @available(macOS 27.0, *)
-    static func prepare(_ directory: URL) async throws(ServiceError) {
-        do { try await DecisionEngine(bundleURL: directory).prepare() }
+    static func prepare(_ engine: DecisionEngine, _ directory: URL) async throws(ServiceError) {
+        do { try await engine.prepare() }
         catch { throw ServiceError(.unavailable, "prepare_failed", "cannot prepare \(directory.path): \(error)") }
+    }
+
+    /// Logs the self-test result and refuses a package whose answers differ from the reference.
+    static func checked(_ report: DecisionSelfTest.Report) throws(ServiceError) -> DecisionSelfTest.Report {
+        let outcome = report.outcome
+        switch outcome.verdict {
+        case .noReference:
+            Log.info("self-test: no reference answers for this package; its probabilities were not checked")
+        case .matchesVerified, .withinReference:
+            Log.info("self-test: \(outcome.verdict.rawValue) on \(report.architecture), \(outcome.cases) cases, "
+                + "largest difference \(String(format: "%.4f", outcome.referenceDifference)) from the reference")
+        case .failed:
+            break
+        }
+        if !report.verifiedArchitecture, outcome.verdict != .noReference {
+            Log.info("\(report.model) has not been verified on the \(report.architecture) Neural Engine before. "
+                + "Please share the result so it can be listed: \(report.reportURL)")
+        }
+        if outcome.verdict == .failed {
+            throw ServiceError(.unavailable, "selftest_failed",
+                               "\(report.model) on \(report.architecture) differs from the reference in \(outcome.failures.joined(separator: ", ")) "
+                               + "(largest difference \(String(format: "%.4f", outcome.referenceDifference)))",
+                               hint: report.verifiedArchitecture ? nil : "report it at \(report.reportURL)")
+        }
+        return report
     }
     #endif
 }

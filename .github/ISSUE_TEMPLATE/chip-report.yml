@@ -1,0 +1,63 @@
+name: Chip report
+description: Share the decision self-test result from a Mac whose Neural Engine is not yet listed as verified.
+title: "Chip report: "
+labels: ["chip report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `anerun models install` prints a link that fills in this form after the decision self-test. Check the values and add anything else you noticed.
+        A `matches_verified` or `within_reference` result lets us list the architecture as verified. A `failed` result helps us find what the Neural Engine compiler does differently on your chip.
+  - type: input
+    id: model
+    attributes:
+      label: Model ID
+      placeholder: valen-0.8b
+    validations:
+      required: true
+  - type: input
+    id: architecture
+    attributes:
+      label: Neural Engine architecture
+      description: As reported by the self-test.
+    validations:
+      required: true
+  - type: input
+    id: chip
+    attributes:
+      label: Chip
+      placeholder: Apple M3 Pro
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and build
+    validations:
+      required: true
+  - type: input
+    id: anerun
+    attributes:
+      label: anerun version
+    validations:
+      required: true
+  - type: input
+    id: verdict
+    attributes:
+      label: Self-test verdict
+      description: matches_verified, within_reference or failed.
+    validations:
+      required: true
+  - type: input
+    id: reference_difference
+    attributes:
+      label: Largest difference from the reference
+  - type: input
+    id: verified_difference
+    attributes:
+      label: Largest difference from the verified chips
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Memory, install time, errors from `anerun models install`, or anything else worth knowing.

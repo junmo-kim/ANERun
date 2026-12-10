@@ -69,7 +69,7 @@ struct PortableRecovery {
                 return
             }
             if args.count == 3, args[0] == "_portable-prepare-compiled" {
-                try await DecisionCommands.prepareForInstall(URL(fileURLWithPath: args[1]))
+                try await DecisionCommands.prepareCompiled(URL(fileURLWithPath: args[1]))
                 return
             }
         }
