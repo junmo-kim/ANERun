@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.7
+
+[Valen-0.8B](https://huggingface.co/junmo-k/valen-0.8b-ane) (Apache-2.0) joins the decision models: `anerun models install --model valen-0.8b`. On the 52 English and Korean test inputs it gave the original model's answer on all of them, with candidate probabilities within 0.0059 of the original in FP32 on both Macs. A warm server answered short inputs in 62 ms on the M4 and 42 ms on the M5 Ultra, and a 256 × 256 image in 114 ms and 85 ms.
+
+Its graphs compute RMS norms with one shared reduction instead of a matrix product per row, read the recurrent memory once per step, and run each block of three linear-attention layers with the next attention query in one call. Together these cut its warm latency by 54–64 %; the norm change made most of the difference. The packages of the other decision models are unchanged.
+
+Decision packages check their answers when they install, and install on any Apple silicon whose answers pass. After compiling, `anerun models install` sends a package six to eight requests that together run every compiled function: short choice and yes/no questions, inputs that reach every context size up to 4,096 tokens and, for Valen, images that reach both vision functions. The probabilities are compared with the original model run in FP32 on the CPU and with the answers on the base M4 (h16g) and the M5 Ultra (h17d). The install reports `matches_verified` when the answers are those of the verified Macs, `within_reference` when every answer still matches the original within 0.01, and otherwise stops with `selftest_failed` and keeps the previous revision. `anerun models verify` runs the same check again. On another architecture `anerun` prints a link to a prefilled chip report on GitHub.
+
+Every package gave the same probabilities on every repeat, and the five packages verified on both Macs gave the same probabilities on the M4 and the M5 Ultra, so `matches_verified` allows only a rounding difference of 0.000001. The largest differences from the original were 0.0057 for Valen-0.8B, 0.0023 for Valen-2B, 0.0016 for Valen-4B, 0.0030 for GLiDE-0.8B, 0.0008 for GLiDE-2B, 0.0010 for GLiDE-9B and 0.0008 for Elephant-1, with the original's answer every time. These inputs also checked, for the first time, the 512-token context of every model and the large-image function of Valen-0.8B and Valen-2B. The check adds 3–27 seconds to an install on the M5 Ultra, where GLiDE-9B is the slowest, and 3–12 seconds on the M4 for the models up to 2B. On a 16 GB M4 that was already swapping, Valen-4B took two minutes.
+
 ## v0.3.6
 
 [Valen-4B](https://huggingface.co/junmo-k/valen-4b-ane) takes the FP16 changes of the GLiDE packages. On the 52 English and Korean test inputs its largest difference in a candidate probability from the original model in FP32 fell from 0.036 to 0.0048, with the same answers, on both the M4 and the M5 Ultra; warm latency rose by at most 4 %. Graphs that did not change keep the bytes of the previous package, so `anerun models install --model valen-4b` upgrades an existing installation in place.
