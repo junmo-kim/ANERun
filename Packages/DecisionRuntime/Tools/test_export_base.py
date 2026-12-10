@@ -47,7 +47,7 @@ class BaseExportTests(unittest.TestCase):
                     export(profile, source, source / profile, [256])
                     load.assert_called_with(source, scaled_recurrence=True,
                                             valen_recurrence=profile == "valen-4b",
-                                            subnormal_guard=profile in ("valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b"),
+                                            subnormal_guard=profile in ("valen-0.8b", "valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b"),
                                             guard_down_scale=4.0 if profile == "glide-9b" else 8.0)
 
     def test_glide_midloop_includes_linear_tail(self):

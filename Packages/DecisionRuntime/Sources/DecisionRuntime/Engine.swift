@@ -30,7 +30,7 @@ final class Session {
     } else if m.valen {
       readout = nil
       temperature = 1
-      vision = Vision(elephant: false)
+      vision = Vision(elephant: false, channels: DecisionProfile(repository: m.source.repo) == .valen08B ? 768 : 1024)
     } else {
       struct Config: Decodable {
         let codes: [String]

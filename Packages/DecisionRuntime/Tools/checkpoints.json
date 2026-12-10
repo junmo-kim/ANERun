@@ -26,6 +26,17 @@
     },
     "revision": "325378d128e9f5eb5088196668f5874c5682b6c0"
   },
+  "Valen-Team/Valen-Decision-1.5-0.8B": {
+    "files": {
+      "chat_template.jinja": "0ef09f214eaa6d9bca297988afc1454b5827b2c7",
+      "config.json": "77313b9652736a1b8a3a2b69b0060f33dcc5a9e9",
+      "model.safetensors": "d2808df20a2501debe47bd8bacac41d1cd33cc1a9d6f687d8dc436da9f3603bc",
+      "processor_config.json": "33818c7f9e991ad735fd240209f4fa73e6c28c50",
+      "tokenizer.json": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+      "tokenizer_config.json": "875b7b0a3aabbd4e5e2888802dfbd5624a4a2060"
+    },
+    "revision": "e079395fe9b8e0763b384af403e636e91c1a1559"
+  },
   "Valen-Team/Valen-Decision-1.5-2B": {
     "files": {
       "chat_template.jinja": "0ef09f214eaa6d9bca297988afc1454b5827b2c7",

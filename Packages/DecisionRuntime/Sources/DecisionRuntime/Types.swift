@@ -257,8 +257,8 @@ struct Manifest: Decodable {
           : "Build a device-operator bundle for \(chip) and install it with anerun models install --model \(modelName) --from DIR."
         throw DecisionError("Legacy Valen bundle requires migration. " + migration)
       }
-      let expectedHidden = profile == .valen2B ? 2048 : 2560
-      let expectedGroups = profile == .valen2B ? 6 : 8
+      let expectedHidden = profile == .valen08B ? 1024 : profile == .valen2B ? 2048 : 2560
+      let expectedGroups = profile == .valen08B || profile == .valen2B ? 6 : 8
       let expectedStages = expectedGroups * 4
       let expected = [(rolePool, "valenPool"), (roleMixer, "valenMixer"), (decisionHead, "readout"),
                       (resultStats, "stats"), (visionPosition, "visionpos"), (featureScale, "featurescale")]

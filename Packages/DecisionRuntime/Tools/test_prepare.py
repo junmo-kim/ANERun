@@ -34,7 +34,8 @@ class CompilationTests(unittest.TestCase):
             self.compile([ValueError("source hash")])
 
     def test_valen_optional_vision_asset_is_compiled_and_relocated(self):
-        for repo in ("Valen-Team/Valen-Decision-1.5-4B", "Valen-Team/Valen-Decision-1.5-2B"):
+        for repo in ("Valen-Team/Valen-Decision-1.5-4B", "Valen-Team/Valen-Decision-1.5-2B",
+                     "Valen-Team/Valen-Decision-1.5-0.8B"):
             with self.subTest(repo=repo), TemporaryDirectory() as directory:
                 root = Path(directory)
                 manifest = dict(source=dict(repo=repo), assets=[],

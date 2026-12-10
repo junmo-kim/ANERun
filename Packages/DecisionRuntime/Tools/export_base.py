@@ -16,6 +16,7 @@ from decision_graph import CHUNK, execution_schedule, load_weights, stage_ranges
 
 
 PROFILES = {
+    "valen-0.8b": ("Valen-Team/Valen-Decision-1.5-0.8B", "e079395fe9b8e0763b384af403e636e91c1a1559", "Apache-2.0"),
     "valen-2b": ("Valen-Team/Valen-Decision-1.5-2B", "1b890606578ba0f40bb70ed46891ab65f778e76d", "Apache-2.0"),
     "valen-4b": ("Valen-Team/Valen-Decision-1.5-4B", "9b0cacc976d7fb72f252ee1adb1564f5f15e462c", "Apache-2.0"),
     "glide-0.8b": ("fastino/GLiDE-0.8B", "34f575d63c5c8fdc608e59cd8bcc649064904835", "Fastino Community License"),
@@ -25,7 +26,7 @@ PROFILES = {
 }
 
 # Profiles exported with power-of-two operand scaling and the Schur block solve.
-GUARDED = ("valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b")
+GUARDED = ("valen-0.8b", "valen-2b", "valen-4b", "glide-0.8b", "glide-2b", "glide-9b")
 
 
 def is_valen(profile):

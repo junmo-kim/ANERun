@@ -44,8 +44,9 @@ struct Vision {
     0x3b90, 0x3ba0, 0x3bb0, 0x3bc0, 0x3bd0, 0x3be0, 0x3bf0, 0x3c00,
   ]
   let channels: Int, rotaryQuarter: Int
-  init(elephant: Bool) {
-    channels = elephant ? 1152 : 1024
+  /// `channels` is the vision tower width; Valen-0.8B's tower is narrower than the 2B and 4B towers.
+  init(elephant: Bool, channels: Int? = nil) {
+    self.channels = channels ?? (elephant ? 1152 : 1024)
     rotaryQuarter = elephant ? 18 : 16
   }
   func encode(_ data: Data, using backbone: Backbone) async throws -> VisualFeatures {
