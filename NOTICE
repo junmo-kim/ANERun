@@ -16,6 +16,11 @@ pplx-embed-v1-0.6b (model weights and tokenizer)
   Tests/Fixtures/Qwen/tokenizer.json.xz is the compressed model tokenizer used by the test suite.
   Its license is in tools/convert/PPLX-LICENSE.
 
+Qwen3-Embedding-0.6B (model weights and tokenizer, as model ID qwen3-embedding-0.6b)
+  By Qwen. Licensed under the Apache License, Version 2.0.
+  https://huggingface.co/Qwen/Qwen3-Embedding-0.6B
+  Its license is in tools/convert/QWEN-LICENSE.
+
 Mistral-Multimodal-Embed-1B (model weights and tokenizer, as model ID mistral-multimodal-embed)
   Copyright Mistral AI. Licensed under the Apache License, Version 2.0.
   https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B
