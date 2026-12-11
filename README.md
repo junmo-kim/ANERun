@@ -111,11 +111,11 @@ There are two separate costs: **running the model** on your Mac and **storing it
 | Model ID | Input | Context | Download | Verified hardware | Model license |
 |---|---|---:|---:|---|---|
 | [valen-0.8b](https://huggingface.co/junmo-k/valen-0.8b-ane) | Text, structured state, optional image | 4,096 tokens | 1.91 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
-| [valen-2b](https://huggingface.co/junmo-k/valen-2b-ane) | Text, structured state, optional image | 4,096 tokens | 4.7 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
-| [valen-4b](https://huggingface.co/junmo-k/valen-4b-ane) | Text, structured state, optional image | 4,096 tokens | 9.75 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
+| [valen-2b](https://huggingface.co/junmo-k/valen-2b-ane) | Text, structured state, optional image | 4,096 tokens | 5.09 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
+| [valen-4b](https://huggingface.co/junmo-k/valen-4b-ane) | Text, structured state, optional image | 4,096 tokens | 9.09 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Apache-2.0 |
 | [elephant-1](https://huggingface.co/junmo-k/elephant-1-ane) | Text, structured state, optional image | 1,024 tokens | 18.84 GB | M5 Ultra Mac Studio (h17d) | MIT; Qwen base terms included |
 | [glide-0.8b](https://huggingface.co/junmo-k/glide-0.8b-ane) | Text and structured state | 4,096 tokens | 1.51 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
-| [glide-2b](https://huggingface.co/junmo-k/glide-2b-ane) | Text and structured state | 4,096 tokens | 3.5 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
+| [glide-2b](https://huggingface.co/junmo-k/glide-2b-ane) | Text and structured state | 4,096 tokens | 3.77 GB | M4 Mac mini (h16g), M5 Ultra Mac Studio (h17d) | Fastino Community License |
 | [glide-9b](https://huggingface.co/junmo-k/glide-9b-ane) | Text and structured state | 4,096 tokens | 15.88 GB | M5 Ultra Mac Studio (h17d) | Fastino Community License |
 
 Allow disk space beyond the download for the compiled assets and the Core AI cache.
